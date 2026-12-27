@@ -57,6 +57,8 @@ pnpm --filter @kp/engine demo     # headless event-log demo (-- --seed 7 --until
 pnpm --filter @kp/web build       # production build of the web app (apps/web/dist)
 pnpm --filter @kp/web e2e         # Playwright (Chromium); builds + serves via vite preview itself
 pnpm --filter @kp/web exec playwright install chromium   # once, to get the browser locally
+KP_PERF=1 pnpm --filter @kp/web exec vitest run scripts/rewind.perf.test.ts   # rewind/recorder numbers (NFR-2.10); KP_PERF_LONG=1 adds the simulated hour (NFR-2.9)
+KP_PERF_LONG=1 pnpm --filter @kp/engine exec vitest run scripts/replay.perf.test.ts   # replay 1/10/60 sim-minutes (60 only with KP_PERF_LONG)
 pnpm levels:verify                # replay every level's solution headlessly (from M6)
 docker compose -f docker/compose.kraft-3.yml up -d && pnpm fidelity   # sim vs real Kafka (from M5)
 ```
