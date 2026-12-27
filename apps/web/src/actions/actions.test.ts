@@ -234,6 +234,10 @@ describe('actions with a failing port', () => {
       pause: fail,
       step: fail,
       setSpeed: fail,
+      preview: fail,
+      rewindTo: fail,
+      backToLive: fail,
+      continueFromHere: fail,
     };
     const actions = createActions({ sim: port, seed: SEED });
     const before = topology();

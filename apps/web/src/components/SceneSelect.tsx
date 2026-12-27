@@ -3,10 +3,12 @@ import { useActions } from '../actions/actions-context.tsx';
 import { sceneById, SCENES, type SceneId } from '../stores/default-scene.ts';
 import { resetTopologyStore } from '../stores/topology-store.ts';
 import { select, EMPTY_SELECTION } from '../stores/ui-store.ts';
+import { restoreLiveTopology } from '../timeline/past-topology.ts';
 
 /**
  * Scene presets (M3-T12): loads a ready-made canvas and starts the sim again from t = 0, paused,
- * like Reset does with the current canvas. The hint says what to try.
+ * like Reset does with the current canvas. The hint says what to try. It stays enabled in the past,
+ * and ends it.
  */
 export function SceneSelect({ initial }: { initial: SceneId }) {
   const actions = useActions();
@@ -28,6 +30,8 @@ export function SceneSelect({ initial }: { initial: SceneId }) {
           if (next === undefined) return;
           setScene(next.id);
           select(EMPTY_SELECTION);
+          // In the past (M4b-T6): end it first, so Reset doesn't put the old live canvas back.
+          restoreLiveTopology();
           resetTopologyStore(next.state());
           void actions.pause().then(() => actions.reset());
         }}

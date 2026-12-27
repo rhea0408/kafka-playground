@@ -6,6 +6,7 @@ import { useActions } from '../actions/actions-context.tsx';
 import { groupIdOfNode, membersOf } from '../canvas/flow-mapping.ts';
 import { findComponent, useTopologyStore } from '../stores/topology-store.ts';
 import { useUiStore, type Selection } from '../stores/ui-store.ts';
+import { useReadOnly } from '../timeline/read-only.ts';
 import {
   BooleanField,
   EnumField,
@@ -93,10 +94,26 @@ export function PropertiesPanel() {
   const component = useTopologyStore((s) =>
     view.type === 'component' ? findComponent(s, view.id) : undefined,
   );
+  const readOnly = useReadOnly();
 
   return (
     <Tooltip.Provider delayDuration={300}>
-      <div className="flex flex-col gap-3 p-4" data-testid="properties-panel">
+      {/* In the past every control in the panel is disabled at once (M4b-T6); the note says why. */}
+      <fieldset
+        disabled={readOnly !== null}
+        className="flex min-w-0 flex-col gap-3 p-4"
+        data-testid="properties-panel"
+        aria-describedby={readOnly === null || view.type === 'empty' ? undefined : 'pp-read-only'}
+      >
+        {readOnly !== null && view.type !== 'empty' && (
+          <p
+            id="pp-read-only"
+            className="rounded-sm bg-muted px-2 py-1.5 text-[12px] text-status"
+            data-testid="read-only-note"
+          >
+            {readOnly}
+          </p>
+        )}
         {view.type === 'empty' && (
           <p className={NOTE}>Select a component on the canvas to see and edit its config.</p>
         )}
@@ -119,7 +136,7 @@ export function PropertiesPanel() {
             // Keyed by id: drafts and errors never leak from one component to the next.
             <ComponentForm key={component.id} component={component} />
           ))}
-      </div>
+      </fieldset>
     </Tooltip.Provider>
   );
 }
@@ -127,6 +144,7 @@ export function PropertiesPanel() {
 function ComponentForm({ component }: { component: Component }) {
   const actions = useActions();
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   const title = KIND_TITLES[component.kind];
   return (
     <>
@@ -158,8 +176,10 @@ function ComponentForm({ component }: { component: Component }) {
       {component.kind === 'topic' && <ConsumedBy topicId={component.id} />}
       <button
         type="button"
-        className="mt-1 h-10 w-[328px] rounded-md border-[1.5px] border-danger bg-surface text-[13px] text-danger-text hover:bg-danger-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        className="mt-1 h-10 w-[328px] rounded-md border-[1.5px] border-danger bg-surface text-[13px] text-danger-text hover:bg-danger-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:text-status/50 disabled:hover:bg-surface"
         aria-describedby={deleteError === null ? undefined : 'pp-delete-error'}
+        // The fieldset disables it in the past too; own prop so React never fires the click.
+        disabled={readOnly !== null}
         onClick={() => {
           void actions.removeComponent(component.id).then((result) => {
             if (!result.ok) setDeleteError(result.reason);

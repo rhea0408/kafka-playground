@@ -20,6 +20,7 @@ import {
 import { useActions } from '../../actions/actions-context.tsx';
 import { useSimStore } from '../../stores/sim-store.ts';
 import { useUiStore } from '../../stores/ui-store.ts';
+import { editButtonProps, useReadOnly } from '../../timeline/read-only.ts';
 import {
   compactCount,
   formatCount,
@@ -800,7 +801,7 @@ export function useHoverToolbar(selected: boolean): HoverToolbar {
 }
 
 const TOOL_BUTTON =
-  'flex h-7 items-center gap-1.5 rounded px-2 text-xs text-surface hover:bg-surface/15 focus-visible:outline-2 focus-visible:outline-surface';
+  'flex h-7 items-center gap-1.5 rounded px-2 text-xs text-surface hover:bg-surface/15 focus-visible:outline-2 focus-visible:outline-surface aria-disabled:cursor-not-allowed aria-disabled:text-surface/50 aria-disabled:hover:bg-transparent';
 
 /** What each action does, for its tooltip (M3 Q8): the difference matters for the lesson. */
 export const MEMBER_ACTION_HELP = {
@@ -814,7 +815,12 @@ export const MEMBER_ACTION_HELP = {
 function MemberActions({ consumerId }: { consumerId: string }) {
   const actions = useActions();
   const status = useConsumerStatus(consumerId);
+  // Read-only in the past (M4b-T6): disabled with the reason as tooltip, not hidden.
+  const readOnly = useReadOnly();
   if (status === undefined) return null;
+  const run = (act: () => unknown) => () => {
+    if (readOnly === null) void act();
+  };
   const label = (
     <span className="px-1 font-mono text-[11px] text-surface/80" aria-hidden="true">
       {consumerId}
@@ -827,11 +833,9 @@ function MemberActions({ consumerId }: { consumerId: string }) {
         <button
           type="button"
           className={TOOL_BUTTON}
-          title={MEMBER_ACTION_HELP.restart}
+          {...editButtonProps(readOnly, MEMBER_ACTION_HELP.restart)}
           aria-label={`Restart consumer ${consumerId}`}
-          onClick={() => {
-            void actions.restartConsumer(consumerId);
-          }}
+          onClick={run(() => actions.restartConsumer(consumerId))}
         >
           <span aria-hidden="true">▶</span>Restart
         </button>
@@ -844,22 +848,18 @@ function MemberActions({ consumerId }: { consumerId: string }) {
       <button
         type="button"
         className={TOOL_BUTTON}
-        title={MEMBER_ACTION_HELP.kill}
+        {...editButtonProps(readOnly, MEMBER_ACTION_HELP.kill)}
         aria-label={`Kill consumer ${consumerId}`}
-        onClick={() => {
-          void actions.killConsumer(consumerId);
-        }}
+        onClick={run(() => actions.killConsumer(consumerId))}
       >
         <span aria-hidden="true">✕</span>Kill (crash)
       </button>
       <button
         type="button"
         className={TOOL_BUTTON}
-        title={MEMBER_ACTION_HELP.stop}
+        {...editButtonProps(readOnly, MEMBER_ACTION_HELP.stop)}
         aria-label={`Stop consumer ${consumerId}`}
-        onClick={() => {
-          void actions.stopConsumer(consumerId);
-        }}
+        onClick={run(() => actions.stopConsumer(consumerId))}
       >
         <span aria-hidden="true">■</span>Stop (leave)
       </button>

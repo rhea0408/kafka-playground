@@ -21,6 +21,8 @@ import { useCallback, useEffect, useState, type DragEvent } from 'react';
 import { useActions } from '../actions/actions-context.tsx';
 import { useTopologyStore } from '../stores/topology-store.ts';
 import { select, useUiStore } from '../stores/ui-store.ts';
+import { PastBanner } from '../timeline/PastBanner.tsx';
+import { useReadOnly } from '../timeline/read-only.ts';
 import {
   addGroupMember,
   connectChecked,
@@ -65,6 +67,9 @@ export function Canvas() {
   const flow = useReactFlow<FlowNode>();
   const store = useStoreApi<FlowNode>();
   const topology = useTopologyStore();
+  // The past is read-only (M4b-T6): no dragging, connecting, dropping or deleting. Selecting,
+  // hovering and the minimap still work.
+  const readOnly = useReadOnly() !== null;
   const [nodes, setNodes] = useState<FlowNode[]>(() => toFlowNodes(topology));
   const [edges, setEdges] = useState<Edge[]>(() => toFlowEdges(topology));
 
@@ -149,14 +154,19 @@ export function Canvas() {
     [actions, flow, store],
   );
 
-  const onDragOver = useCallback((event: DragEvent) => {
-    if (!event.dataTransfer.types.includes(PALETTE_MIME)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-  }, []);
+  const onDragOver = useCallback(
+    (event: DragEvent) => {
+      // Not calling preventDefault refuses the drop (the cursor says so).
+      if (readOnly || !event.dataTransfer.types.includes(PALETTE_MIME)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    },
+    [readOnly],
+  );
 
   const onDrop = useCallback(
     (event: DragEvent) => {
+      if (readOnly) return;
       const kind = event.dataTransfer.getData(PALETTE_MIME);
       if (!isComponentKind(kind)) return;
       event.preventDefault();
@@ -170,7 +180,7 @@ export function Canvas() {
       }
       void actions.addComponent(kind, centredTopLeft(point, nodeSize(kind)));
     },
-    [actions, flow, store],
+    [actions, flow, store, readOnly],
   );
 
   return (
@@ -191,7 +201,9 @@ export function Canvas() {
       defaultViewport={DEFAULT_VIEWPORT}
       snapToGrid
       snapGrid={SNAP_GRID}
-      deleteKeyCode={DELETE_KEYS}
+      deleteKeyCode={readOnly ? null : DELETE_KEYS}
+      nodesDraggable={!readOnly}
+      nodesConnectable={!readOnly}
       multiSelectionKeyCode={['Meta', 'Control', 'Shift']}
       minZoom={0.25}
       maxZoom={2}
@@ -205,7 +217,14 @@ export function Canvas() {
       />
       <MessageOverlay />
       {/* The KRaft controller is not a broker: a chip in the canvas corner (M4 Q2, T11). */}
-      <Panel position="top-right" className="pointer-events-none !m-3 [&>*]:pointer-events-auto">
+      <Panel position="top-left" className="!m-4">
+        <PastBanner />
+      </Panel>
+      {/* Below the past banner while it is shown: the banner spans the canvas width. */}
+      <Panel
+        position="top-right"
+        className={`pointer-events-none !m-3 [&>*]:pointer-events-auto ${readOnly ? '!mt-[72px]' : ''}`}
+      >
         <ControllerChip />
       </Panel>
       <ConnectionHint />

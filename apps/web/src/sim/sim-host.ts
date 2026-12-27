@@ -46,6 +46,10 @@ import {
   type RewindTarget,
   type SimApi,
   type StepResult,
+  CANCELLED_REASON,
+  PAST_DISPATCH_REASON,
+  PREVIEW_REASON,
+  REBUILDING_REASON,
 } from './protocol.ts';
 import { RingBuffer } from './ring-buffer.ts';
 import { RunRecorder, type Keyframe, type RunRecorderOptions } from './run-recorder.ts';
@@ -67,11 +71,7 @@ export const REBUILD_SLICE_MS = 50;
 /** Sim time replayed in the first chunk of a rebuild; later chunks adapt to the measured cost. */
 const FIRST_CHUNK_SIM_MS = 500;
 
-export const PAST_DISPATCH_REASON =
-  'You are viewing the past. Go back to live, or continue from here, to change the run.';
-const PREVIEW_REASON = 'Release the scrubber first: the preview is approximate.';
-const REBUILDING_REASON = 'The past is being rebuilt. Wait for it, or go back to live.';
-const CANCELLED_REASON = 'Cancelled by a newer request.';
+export { PAST_DISPATCH_REASON } from './protocol.ts';
 
 export interface SimHostOptions {
   /** Wall clock in ms (`performance.now` in the worker). Fractions are fine. */

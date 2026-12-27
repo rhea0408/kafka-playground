@@ -8,7 +8,8 @@ import { Profiler, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsProvider } from '../actions/actions-context.tsx';
 import type { Actions } from '../actions/actions.ts';
-import { applySimFrame, resetSimStore } from '../stores/sim-store.ts';
+import { applySimFrame, resetSimStore, useSimStore } from '../stores/sim-store.ts';
+import { PAST_READ_ONLY_REASON } from '../timeline/read-only.ts';
 import { resetUiStore, useUiStore } from '../stores/ui-store.ts';
 import {
   consumer,
@@ -304,6 +305,28 @@ describe('live node state (M2-T8)', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Restart consumer c1' }));
     expect(actions.restartConsumer).toHaveBeenCalledWith('c1');
+  });
+
+  it('in the past the toolbar stays, disabled, with the reason as tooltip (M4b-T6)', () => {
+    const actions = fakeActions();
+    show(fixtureSnapshot());
+    renderCanvas([{ ...groupNodeOf(C1, { x: 0, y: 200 }), selected: true }], actions);
+    act(() => {
+      useSimStore.setState({ mode: 'past' });
+    });
+    const kill = screen.getByRole('button', { name: 'Kill consumer c1' });
+    expect(kill.getAttribute('aria-disabled')).toBe('true');
+    expect(kill.getAttribute('title')).toBe(PAST_READ_ONLY_REASON);
+    fireEvent.click(kill);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop consumer c1' }));
+    expect(actions.killConsumer).not.toHaveBeenCalled();
+    expect(actions.stopConsumer).not.toHaveBeenCalled();
+    act(() => {
+      useSimStore.setState({ mode: 'live' });
+    });
+    expect(kill.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(kill);
+    expect(actions.killConsumer).toHaveBeenCalledWith('c1');
   });
 
   it('the toolbar acts on the hovered member: Kill (crash), Stop (leave), with tooltips (M3-T9)', () => {
