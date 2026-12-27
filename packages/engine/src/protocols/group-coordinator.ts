@@ -407,6 +407,7 @@ function completeJoin(ctx: EngineContext, group: GroupState): void {
       protocol: null,
       leader: null,
       members: [],
+      leaderPartitionCounts: [],
     });
     writeGroupMetadata(ctx, group);
     return;
@@ -525,6 +526,7 @@ function syncGroup(ctx: EngineContext, from: Sender, request: Request<'SyncGroup
           consumerId: m.consumerId,
           partitions: m.assignment,
         })),
+        leaderPartitionCounts: request.leaderPartitionCounts ?? [],
       });
       // The leader's SyncGroup stores the group's new state (one group metadata record).
       writeGroupMetadata(ctx, group);

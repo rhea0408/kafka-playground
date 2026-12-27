@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { replayCommandLog } from './engine.ts';
 import type { EngineEvent } from './events/index.ts';
 import { stepsArb, topologyArb } from './testing/arbitraries.ts';
-import { commitViolations, cooperativeCoverageViolations } from './testing/group-checks.ts';
+import {
+  commitViolations,
+  cooperativeCoverageViolations,
+  eagerCoverageViolations,
+} from './testing/group-checks.ts';
 import { runScenario } from './testing/run.ts';
 import { runsFromEnv } from './testing/runs.ts';
 
@@ -278,25 +282,13 @@ describe('engine invariants (fast-check)', { timeout: Math.max(30_000, NUM_RUNS 
     );
   });
 
-  it('an eager assignment gives every partition of an assigned topic an owner (no gaps)', () => {
-    // The leader assigns from its own metadata, which may not know the newest partitions yet, so
-    // each assigned topic must be covered from partition 0 up without holes. Cooperative
-    // assignments leave moving partitions unowned for one round on purpose (KIP-429).
+  it('an eager assignment gives every partition the leader knew about an owner', () => {
+    // See eagerCoverageViolations. The leader assigns from its own metadata, which may not know
+    // the newest partitions yet; RebalanceCompleted.leaderPartitionCounts says what it knew.
+    // Cooperative assignments leave moving partitions unowned for one round on purpose (KIP-429).
     fc.assert(
       fc.property(seedArb, topologyArb, stepsArb, (seed, topology, steps) => {
-        const { events } = runScenario(seed, topology, steps);
-        for (const e of events) {
-          if (e.type !== 'RebalanceCompleted' || e.protocol === 'cooperative-sticky') continue;
-          const byTopic = new Map<string, number[]>();
-          for (const m of e.members) {
-            for (const p of m.partitions) {
-              byTopic.set(p.topic, [...(byTopic.get(p.topic) ?? []), p.partition]);
-            }
-          }
-          for (const parts of byTopic.values()) {
-            expect(parts.sort((a, b) => a - b)).toEqual(parts.map((_, i) => i));
-          }
-        }
+        expect(eagerCoverageViolations(runScenario(seed, topology, steps).events)).toEqual([]);
       }),
       { numRuns: NUM_RUNS },
     );

@@ -17,6 +17,12 @@ export interface MemberAssignment {
   readonly partitions: readonly TopicPartition[];
 }
 
+/** A topic's partition count as one client's metadata knows it. */
+export interface TopicPartitionCount {
+  readonly topic: string;
+  readonly partitions: number;
+}
+
 export type EngineEventPayload =
   | { readonly type: 'ComponentAdded'; readonly component: Component }
   | { readonly type: 'ComponentRemoved'; readonly component: Component }
@@ -138,6 +144,12 @@ export type EngineEventPayload =
   /**
    * The rebalance ended: the leader's assignment for `generation` is stored and the group is
    * Stable, or the group has no members left and is Empty (`protocol` null, no members).
+   *
+   * `leaderPartitionCounts`: the partition count of every subscribed topic as the leader's
+   * cached metadata knew it when it assigned, sorted by topic (empty when Empty). The leader
+   * assigns only partitions below these counts (AbstractPartitionAssignor#assign uses the
+   * leader's own metadata), so newer partitions stay unowned until it refreshes (M3-decisions
+   * T6-2). Engine-only: Kafka's SyncGroupRequest carries the assignment, not the counts.
    */
   | {
       readonly type: 'RebalanceCompleted';
@@ -146,6 +158,7 @@ export type EngineEventPayload =
       readonly protocol: Assignor | null;
       readonly leader: string | null;
       readonly members: readonly MemberAssignment[];
+      readonly leaderPartitionCounts: readonly TopicPartitionCount[];
     }
   /**
    * ConsumerRebalanceListener#onPartitionsAssigned: the member's new partitions in `generation`

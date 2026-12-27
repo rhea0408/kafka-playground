@@ -602,6 +602,14 @@ function sendFetches(ctx: EngineContext, consumer: ConsumerState, assigned: Assi
       consumer.metadata.updateRequested = true;
       continue;
     }
+    // Assigned a partition beyond its cached partition count (a leader with fresher metadata
+    // assigned it). Kafka has no leader for such a position, and AbstractFetch#maybeNodeForPosition
+    // (4.4.0) then calls metadata.requestUpdate(false), so the member learns the new count at its
+    // next poll() instead of up to metadata.max.age.ms later, before it can lead a rebalance on
+    // the old count. Only a cached count counts: a member that never led has none yet (it is
+    // fetched when first needed). The fetch itself still uses the real leader (the TODO below).
+    const cached = consumer.metadata.partitionCounts.get(a.topic);
+    if (cached !== undefined && a.partition >= cached) consumer.metadata.updateRequested = true;
     const position = consumer.positions.get(a.key);
     // TODO(M4-T7): the client's metadata decides where to fetch. No leader, or a leader whose
     // process is down (the connection is refused): nothing is sent, and poll() retries after

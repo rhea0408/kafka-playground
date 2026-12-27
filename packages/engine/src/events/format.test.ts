@@ -86,6 +86,7 @@ describe('formatEvent', () => {
           { memberId: 'c1-0a', consumerId: 'c1', partitions: [{ topic: 'o', partition: 0 }] },
           { memberId: 'c2-0b', consumerId: 'c2', partitions: [] },
         ],
+        leaderPartitionCounts: [{ topic: 'o', partitions: 1 }],
       }),
     ).toBe('00:03.000  RebalanceCompleted g  gen=3  range  c1: o-0, c2: none');
     expect(
@@ -97,6 +98,7 @@ describe('formatEvent', () => {
         protocol: null,
         leader: null,
         members: [],
+        leaderPartitionCounts: [],
       }),
     ).toBe('g  gen=4  no members (Empty)');
     expect(

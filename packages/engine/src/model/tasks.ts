@@ -6,6 +6,7 @@
 
 import type { Acks } from '@kp/schema';
 import type { AssignorMember, TopicPartition } from '../protocols/assignors/index.ts';
+import type { TopicPartitionCount } from '../events/index.ts';
 import type { JoinReason, MemberMetadata, MemberRemovedReason } from './group.ts';
 import type { LogRecord } from './partition.ts';
 
@@ -410,6 +411,11 @@ export type CoordinatorRequest =
       readonly generation: number;
       /** Only from the leader: every member's partitions. */
       readonly assignment: readonly (readonly [string, readonly TopicPartition[]])[] | null;
+      /**
+       * Only from the leader: the partition counts it assigned from, sorted by topic. Engine-only
+       * (not in Kafka's SyncGroupRequest); reported in RebalanceCompleted.leaderPartitionCounts.
+       */
+      readonly leaderPartitionCounts: readonly TopicPartitionCount[] | null;
     }
   | { readonly api: 'Heartbeat'; readonly memberId: string; readonly generation: number }
   | {
