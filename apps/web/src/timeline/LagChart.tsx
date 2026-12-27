@@ -310,6 +310,8 @@ function Plot({
       aria-label={label}
       className="relative min-w-0 flex-1 py-1 pl-2"
       data-testid="lag-plot"
+      // The danger lines are canvas pixels: their count is readable here (e2e).
+      data-danger-count={overlay.dangers.length}
     />
   );
 }
