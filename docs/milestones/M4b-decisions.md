@@ -1,0 +1,31 @@
+# M4b decisions log
+
+M4b (`M4b-rewind-timeline.md`, tasks T0–T10) adds rewind, the event timeline, the scrubber and the lag chart. Rhea confirmed the plan's decisions Q1–Q7 on 2026-12-27 before work started. Every later decision goes here, with the alternatives and the reason.
+
+## Review these first
+
+| # | Decision | Why it matters |
+|---|---|---|
+| [P1](#process) | **Every M4b task PR merges into `develop` after green CI, including T1 and T2**, which the plan said should wait for review. Those two get an independent review by a subagent before merging. | Rhea asked on 2026-12-27 to "merge every task into develop", and chose this over the plan's review gate. Review T1 and T2 first afterwards. |
+| [Q4](#plan-decisions-q1q7-confirmed-2026-12-27) | **Rewind replays the command log and keeps UI keyframes; there are no engine checkpoints.** | Departs from architecture §4.7 as first written. ADR 0007. |
+| [Q1](#plan-decisions-q1q7-confirmed-2026-12-27) | **Play in the past watches the recorded run** (commands included); "Continue from here" is a separate action that drops the future. | Defines what "going back" means for M6's "Replay last 5 s" and "Try again". |
+
+## Process
+
+| # | Decision | Why |
+|---|---|---|
+| P1 | One branch per task (`m4b-t<k>`), one PR into `develop`, tasks in order. Every PR merges after green CI. T1 (engine API) and T2 (host semantics) first get an independent subagent review, whose findings are fixed or answered before the merge. | Rhea, 2026-12-27: "After every task, merge it into develop", and chose "merge all on green CI" over "T1/T2 wait for me". Same pattern as M4 R1. |
+| P2 | `uplot` is approved for T7 (lag chart), loaded lazily when the tab opens. No other new dependency. | Rhea, 2026-12-27. It is in the approved stack but was not installed. |
+| P3 | `docs/milestones/M5-fidelity-harness.md` stays out of the M4b PRs. | Rhea, 2026-12-27. |
+
+## Plan decisions Q1–Q7 (confirmed 2026-12-27)
+
+| # | Question | Decision |
+|---|---|---|
+| Q1 | What does Play do after rewinding? | **Both, as two actions.** Play **watches the recorded run** again, with the same kills and config changes. **"Continue from here"** makes the viewed moment the new present and drops everything after it. Reaching the end of the recorded run returns to live, paused. |
+| Q2 | Can the player edit while looking at the past? | **No.** The canvas is read-only in the past, with a banner that offers "Back to live" and "Continue from here". The host refuses `dispatch` too, not only the UI. |
+| Q3 | Can a dropped future be restored? | **Not in M4b.** The "Continue from here" button says how much it drops ("drops 00:42 of the run"). |
+| Q4 | How is the past rebuilt? | **Replay plus view keyframes, no engine checkpoints.** The host keeps a UI snapshot of each sim-second for previews while dragging. When the drag ends, a second engine replays the command log to the exact time. See ADR 0007 and the plan's "Why no engine checkpoints". If T9 misses NFR-2.10 on Rhea's laptop, stop and ask; checkpoints are then the next step. |
+| Q5 | How fast must it be? | New **NFR-2.10**: a preview within 100 ms while dragging; the exact state within 1.5 s after release for a 10-minute run with 3 brokers and 25 msg/s on the reference laptop. Longer runs show progress and can be cancelled. |
+| Q6 | Which events become markers? | Failures, elections, ISR changes, rebalances, lost records and player actions. Not per-record events, and not internal topics. The full list is in T4. |
+| Q7 | What happens to the live run meanwhile? | It **pauses and stays in memory**, so "Back to live" is instant. |

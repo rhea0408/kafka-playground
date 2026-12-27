@@ -136,7 +136,7 @@ Consumer     { id, groupId, status: 'running'|'stopped'|'crashed', position: Map
 
 ### 4.4 Commands (UI → engine)
 Built (M1–M4): `AddComponent`, `RemoveComponent`, `Connect`, `Disconnect`, `UpdateConfig` (M2), `KillConsumer` (a crash, M3), `StopConsumer` (graceful close, M3), `RestartConsumer` (a new member, M3), `ProduceManual`, `KillBroker` (a crash), `StopBroker` (controlled shutdown) and `RestartBroker` (the process comes back with its log) (M4).
-**Not commands:** `SetSpeed`, `Step`, `Pause` / `Play` and `Reset` are calls on the worker host (`setSpeed`, `step` / `stepBy`, `pause` / `play`, `init`); Reset re-initialises the engine from the current canvas. They never change what happens in the simulation, so they stay out of the command log. Rewind (`RewindTo`, scrubber / "Try again", §4.7, M4b) replays the command log and so is expected to be a host operation too.
+**Not commands:** `SetSpeed`, `Step`, `Pause` / `Play` and `Reset` are calls on the worker host (`setSpeed`, `step` / `stepBy`, `pause` / `play`, `init`); Reset re-initialises the engine from the current canvas. They never change what happens in the simulation, so they stay out of the command log. Rewind (`preview`, `rewindTo`, `backToLive`, `continueFromHere`; scrubber / "Try again", §4.7, M4b) replays the command log and so is a host operation too.
 `UpdateConfig { id, patch }` is validated with `@kp/schema` on the merged config: topic partitions can only grow (the KRaft controller's `InvalidPartitionsException` text otherwise), producer changes apply to the next record (a rate change restarts the send schedule), consumer changes apply from the next `poll()` (a `group.id` change closes the consumer and joins the other group, M3); ids, the replication factor and the broker configs can't change (see `docs/simplifications.md`, "Config changes at run time"). A patch that changes nothing is accepted without an event or log entry.
 Each accepted command is appended to the **command log** as `{ t, afterStep, command }` (sim time plus the number of tasks already processed, so a command dispatched between two tasks of the same millisecond replays at the same place). The log is used for replay, save files, the failure replay in Fix, and CI playback.
 
@@ -160,7 +160,14 @@ Typed as a discriminated union in `packages/engine/events`. This single stream f
 - Liveness (M4): a killed broker is fenced within `broker.session.timeout.ms`; with every broker back, every partition has a leader and a full ISR and every producer record settles within `delivery.timeout.ms`; groups that keep up end Stable through coordinator moves
 
 ### 4.7 Rewind (scrubber and "Try again")
-Rewind = rebuild state by replaying the command log from the start (or from the nearest periodic checkpoint) up to the target sim time. Checkpoints are serialised engine state taken every N sim-seconds, so rewinds stay fast. Replay is valid because the engine is deterministic.
+Rewind rebuilds the past by **replaying the command log from the start**; there are no serialised engine checkpoints (ADR 0007, M4b Q4). Replay is exact because the engine is deterministic: the same seed, topology and command log give the same snapshots and events at every sim time.
+
+- **Engine:** `createReplay(options, log)` returns a replay that can stop anywhere: `runUntil(t)` applies every task and logged command with time ≤ t; `runToCommand(i)` stops just before logged command *i* (a kill and other work can share one millisecond). `replayCommandLog` is a wrapper around it.
+- **Two engines in the worker host:** the **live** engine is the real run, paused and untouched while the player looks at the past (Q7). The **view** engine is rebuilt by replay and exists only in the past. Play in the past watches the recorded run, commands included (Q1). Reaching the end returns to live, paused.
+- **Preview and settle:** while live, a run recorder keeps a UI keyframe every 1,000 sim-ms and a lag sample every 500 sim-ms, thinned to stay bounded (NFR-2.9). Dragging the scrubber shows the newest keyframe at or before the cursor (**preview**). Releasing rebuilds the exact state (**settle**) in slices of at most 50 ms, with progress, cancelled by a newer request (NFR-2.10).
+- **Read-only past:** `dispatch` is refused in the past (Q2). **"Continue from here"** (branch) promotes the view engine to live and drops the rest of the recorded run, with its keyframes, lag samples and markers (Q3). The engine's command log then holds only the commands applied so far, so it is the branch's log.
+- **Frames** carry `mode: 'live' | 'past'` and `liveT`; entering or leaving the past, previewing and branching send a full frame with a `reason`.
+- If settling misses NFR-2.10 for real scenes, engine checkpoints are the next step (revise ADR 0007).
 
 ## 5. UI architecture (apps/web)
 
@@ -300,11 +307,13 @@ packages/fidelity/scenarios/*.json   ← shared scenario definitions
 | M2 | Web app shell: React Flow canvas, palette, properties, worker + Comlink, snapshot rendering, message overlay | a producer → topic → consumer flow animates |
 | M3 | Consumer groups + rebalancing + commits | invariants pass; idle-consumer case visible |
 | M4 | Multi-broker: replication, ISR, controller election, acks, broker failures, `__consumer_offsets` and coordinator failover (`docs/milestones/M4-replication.md`) | invariants pass; kill-broker works in UI |
-| M4b | Rewind (replay from the command log), event timeline and scrubber, lag chart (split from M4, M4 Q1; independent of M5, needed by M6) | rewinding gives the original snapshot at that time; Playwright scrubs a broker-kill scene |
+| M4b | Rewind (replay from the command log), event timeline and scrubber, lag chart (split from M4, M4 Q1; independent of M5, needed by M6; `docs/milestones/M4b-rewind-timeline.md`) | rewinding gives the original snapshot at that time; Playwright scrubs a broker-kill scene |
 | M5 | Fidelity harness + docker compose | all MVP scenarios agree |
 | M6 | Level runtime (phases, Not quite, stars) + dialogues + World 1 | levels 1–5 playable; CI playback green |
 | M7 | World 2 + code panel (Java/Go/CLI) | levels 6–10 playable |
 | M8 | Sandbox, persistence, autosave, polish | MVP checklist complete |
+
+Order after M4: **M4b → M5 → M6** (Rhea, 2026-12-27). M6 levels need rewind for "scrub back to watch how it happened" (FR-7.4) and "Try again" (FR-7.14).
 
 ## 12. Architecture decision records (to create in docs/adr)
 1. Discrete-event simulation in a Web Worker
@@ -313,7 +322,7 @@ packages/fidelity/scenarios/*.json   ← shared scenario definitions
 4. Declarative YAML levels with predicate objectives and star criteria
 5. murmur2 partitioner everywhere for cross-language consistency
 6. Fidelity harness in MVP as an engine correctness check
-7. Rewind by deterministic replay from checkpoints
+7. Rewind by deterministic replay (written in M4b: replay from the start plus UI keyframes, no engine checkpoints)
 
-Written so far: 0001–0003 (M2), 0008 message timing (M2), **0004 classic consumer group protocol (M3**, numbered as the M3 task list asked; this takes the number planned above for the level-YAML ADR, which gets the next free number when it is written), **0005 replication model (M4)**.
+Written so far: 0001–0003 (M2), 0008 message timing (M2), **0004 classic consumer group protocol (M3**, numbered as the M3 task list asked; this takes the number planned above for the level-YAML ADR, which gets the next free number when it is written), **0005 replication model (M4)**, **0007 rewind by deterministic replay (M4b)**.
 
