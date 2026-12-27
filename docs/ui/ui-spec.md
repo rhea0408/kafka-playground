@@ -54,11 +54,11 @@ Sandbox (screen 05): same, minus the objectives strip; palette and right panel a
 ## Color tokens
 | Token | Value | Used for |
 |---|---|---|
-| `--color-primary` | `#0d6efd` | Primary buttons (filled), secondary buttons (outline + text), active Play, stars, progress bars, completed/current level nodes, active tab/phase pill, guided highlight, pins |
+| `--color-primary` | `#0d6efd` | Primary buttons (filled), secondary buttons (outline + text), active Play, stars, progress bars, completed/current level nodes, active tab/phase pill, guided highlight, pins, the timeline playhead and scrubber (M4b-T5: the wireframes' orange `#ea7a35` has no token, and orange stays reserved for danger) |
 | `--color-muted` | `#e9ecef` | Tags/chips, stat tiles, disabled buttons, locked worlds, missed stars, hint/takeaway boxes |
 | `--color-surface` | `#ffffff` | Page, canvas, panels, objectives strip |
 | `--color-status` | `#212529` | Status banners (PAUSED / REPLAY), hover toolbar |
-| `--color-danger` | `#c2410c` (text `#9a3412`, bg `#fff4ec`) | Lost records, failed objectives, failing broker pulse, warnings |
+| `--color-danger` | `#c2410c` (text `#9a3412`, bg `#fff4ec`) | Lost records, failed objectives, failing broker pulse, warnings, danger markers on the event timeline (always with size, bold text and ⚠ as well) |
 | `--color-border` | `#9a9a9a` / `#cccccc` | Panel borders / dividers |
 | Key colors | greys + letter labels | Message keys; never rely on color alone |
 

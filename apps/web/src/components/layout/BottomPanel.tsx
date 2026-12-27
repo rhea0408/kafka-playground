@@ -1,6 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { EventList } from '../../events/EventList.tsx';
 import { setBottomTab, useUiStore, type BottomTab } from '../../stores/ui-store.ts';
+import { EventTimeline } from '../../timeline/EventTimeline.tsx';
 import { Placeholder } from './Placeholder.tsx';
 import { TAB_TRIGGER } from './tab-styles.ts';
 
@@ -14,8 +15,8 @@ const TABS: readonly { value: BottomTab; label: string }[] = [
 const isBottomTab = (value: string): value is BottomTab => TABS.some((t) => t.value === value);
 
 /**
- * Bottom panel: canvas width × 200 with a 36 px tab bar (ui-spec, wireframe 05). The event list
- * is live (T11); the timeline and the lag chart arrive in M4 (M2-decisions T11).
+ * Bottom panel: canvas width × 200 with a 36 px tab bar (ui-spec, wireframe 05): the event
+ * timeline (M4b-T5), the event list (M2-T11) and the lag chart (M4b-T7).
  */
 export function BottomPanel() {
   const tab = useUiStore((s) => s.bottomTab);
@@ -37,8 +38,8 @@ export function BottomPanel() {
           </Tabs.Trigger>
         ))}
       </Tabs.List>
-      <Tabs.Content value="timeline" className="min-h-0 flex-1 overflow-y-auto">
-        <Placeholder>The event timeline arrives in M4b.</Placeholder>
+      <Tabs.Content value="timeline" className="min-h-0 flex-1 overflow-hidden">
+        <EventTimeline />
       </Tabs.Content>
       {/* The list scrolls itself (windowed); its filter panel may overlap the canvas above. */}
       <Tabs.Content value="events" className="min-h-0 flex-1">
