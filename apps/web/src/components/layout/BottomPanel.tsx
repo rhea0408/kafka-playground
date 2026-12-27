@@ -1,8 +1,14 @@
 import * as Tabs from '@radix-ui/react-tabs';
+import { lazy, Suspense } from 'react';
 import { EventList } from '../../events/EventList.tsx';
 import { setBottomTab, useUiStore, type BottomTab } from '../../stores/ui-store.ts';
 import { EventTimeline } from '../../timeline/EventTimeline.tsx';
 import { Placeholder } from './Placeholder.tsx';
+
+/** The lag chart brings uPlot: loaded only when its tab opens (M4b-T7). */
+const LagChart = lazy(() =>
+  import('../../timeline/LagChart.tsx').then((m) => ({ default: m.LagChart })),
+);
 import { TAB_TRIGGER } from './tab-styles.ts';
 
 /** Tab order from ui-spec ("one tabbed component everywhere") and wireframes 02, 03, 05. */
@@ -45,8 +51,10 @@ export function BottomPanel() {
       <Tabs.Content value="events" className="min-h-0 flex-1">
         <EventList />
       </Tabs.Content>
-      <Tabs.Content value="lag" className="min-h-0 flex-1 overflow-y-auto">
-        <Placeholder>The lag chart arrives in M4b.</Placeholder>
+      <Tabs.Content value="lag" className="min-h-0 flex-1 overflow-hidden">
+        <Suspense fallback={<Placeholder>Loading the lag chart…</Placeholder>}>
+          <LagChart />
+        </Suspense>
       </Tabs.Content>
     </Tabs.Root>
   );
