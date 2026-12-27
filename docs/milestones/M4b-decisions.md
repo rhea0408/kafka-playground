@@ -97,3 +97,23 @@ M4b (`M4b-rewind-timeline.md`, tasks T0–T10) adds rewind, the event timeline, 
 | T7-3 | **Colors:** groups alternate `--color-status` and `--color-primary` (the dash pattern and the direct label are the real cues); failure lines use `--color-danger` with a "⚠" on top; the viewed time is a 2 px primary line. Canvas strokes can't use `var()`, so the tokens are read with `getComputedStyle` when the chart is created, as the message overlay does. | More hues. | ui-spec has no other series colors; never color alone. |
 | T7-4 | **uPlot setup:** one chart per set of groups (recreated when a group appears; uPlot's series are fixed); new samples go through `setData`. Lines, danger lines, the viewed line and direct labels ("group · n", "group · at least n", right-aligned at the newest point, nudged apart) are drawn on uPlot's canvas in a draw hook. `React.lazy` in the bottom panel: uPlot and its CSS are a separate chunk (58 kB, 25 kB gzipped) loaded when the tab opens. | A wrapper library; drawing on a second canvas. | No other dependency; one canvas keeps the overlay aligned. |
 | T7-5 | **Clicking the chart rewinds** (live or past; at or after the live end goes back to live). A vertical hover line shows where a click goes. The canvas isn't focusable: the timeline slider is the keyboard way, and the legend and the chart's `aria-label` carry the current values as text. | A focusable chart with its own keys. | One keyboard path for time (T6). |
+
+## T9 · Performance and limits
+
+Measured on Rhea's laptop (i7-13850HX, 15 GB, WSL2, Node 22), in Node rather than the browser worker: same V8, and every frame goes through `structuredClone` as `postMessage` does. Reference run: three brokers, RF 3, 25 msg/s, a broker kill and restart.
+
+| What | Result | Target |
+|---|---|---|
+| Engine replay (`createReplay`), 1 / 10 / 60 sim-minutes | 90 ms / 804 ms / 5.0 s (≈ 85 ms per sim-minute) | — |
+| Preview while dragging, after 10 sim-minutes (20 random times) | median 4.1 ms, max 18 ms | 100 ms (NFR-2.10) |
+| Rebuild after a 10-minute run: to 9:30 / 5:00 / 0:30; 5:00 → 6:00 (reused view) | 892 / 464 / 47 ms; 111 ms | 1.5 s (NFR-2.10) |
+| Live frame at 10× (333 sim-ms), without / with the recorder | median 0.8 / 0.9 ms, p95 1.6 / 1.6 ms | no visible cost |
+| Keyframes: 10 / 60 sim-minutes | 302 / 452 kept (≤ 600), 13 / 20 MB as JSON, ≈ 44 kB each | bounded |
+| Heap over a simulated hour at 10×, host + engine | +18.5 MB at 10 min → +47 MB at 60 min | NFR-2.9 |
+| The engine alone over the same hour | +4.5 MB per 10 min, linear (+27 MB) | — |
+
+| # | Decision | Alternatives | Why |
+|---|---|---|---|
+| T9-1 | **NFR-2.10 is met** with room to spare. Rebuild time is almost exactly replay time (≈ 85 ms per sim-minute) plus slicing; a 10-minute run settles in under 0.9 s at worst. | — | — |
+| T9-2 | **NFR-2.9: what M4b adds is bounded** (keyframes ≤ 600 at ≈ 44 kB, lag samples ≤ 2,400, event history 10,000). The remaining linear growth is the engine's partition logs, which keep every record because retention isn't modelled until v0.4 (`docs/simplifications.md`, "Retention"): about 27 MB per simulated hour at 25 msg/s. Not an M4b regression; flagged in the summary. | Cap the logs now. | Retention is a planned v0.4 feature; capping logs without it would invent Kafka behaviour. |
+| T9-3 | **Measurement scripts skip themselves** unless `KP_PERF=1` (web) or `KP_PERF_LONG=1` (60 sim-minutes, the hour), so CI stays fast; the always-on engine part (1 and 10 sim-minutes) is a loose regression guard. Commands are in CLAUDE.md. | Run everything in CI. | Tens of seconds per run, and shared CI runners make timings noisy. |
