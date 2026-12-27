@@ -1,11 +1,13 @@
 /**
- * App bootstrap: starts the sim worker, feeds its frames into simStore, keeps the reduced-motion
- * setting in sync, and builds the actions (the command path) on top of the worker API.
+ * App bootstrap: starts the sim worker, feeds its frames into simStore and the timeline markers
+ * (markerStore), keeps the reduced-motion setting in sync, and builds the actions (the command
+ * path) on top of the worker API.
  */
 
 import { createActions, type Actions } from '../actions/actions.ts';
 import { applySimFrame } from '../stores/sim-store.ts';
 import { watchReducedMotion } from '../stores/ui-store.ts';
+import { applyMarkerFrame } from '../timeline/marker-store.ts';
 import { simDebugHook, type SimDebugHook } from './debug-hook.ts';
 import { createSimClient, type SimClient } from './sim-client.ts';
 
@@ -39,6 +41,7 @@ export function startSim({ seed = DEFAULT_SEED, client }: StartSimOptions = {}):
     // Subscribe first: init sends its full frame to existing subscribers only.
     stopFrames = await sim.onFrames((frame) => {
       applySimFrame(frame);
+      applyMarkerFrame(frame);
     });
     if (!life.disposed) await actions.init();
   })();
