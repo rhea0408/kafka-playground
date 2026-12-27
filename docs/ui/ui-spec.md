@@ -43,8 +43,14 @@ Sandbox (screen 05): same, minus the objectives strip; palette and right panel a
 | Concept card | 380 × 220 modal at step 2; collapses to a 210 × 32 chip |
 | Predict card | canvas width − 64 × 76; answer buttons 96 × 44 |
 | Auto-pause / replay banner | canvas width − 32 × 44, dark |
+| Past banner (M4b-T6) | 808 × 44 (at most canvas width − 32), 16 px from the canvas's top left, `--color-status`: "VIEWING THE PAST · 00:41.200 of 01:05.000" ("≈ 00:41" while previewing, "Rebuilding… 60%" while rebuilding), then two white 32 px buttons, "Back to live" and "Continue from here (drops 00:23.800)" (disabled with the reason while previewing or rebuilding). The controller chip moves below it while it is shown |
 | Debrief modal | 720 × auto (fits content), centered, 50% scrim behind |
 | Debrief buttons | 160–220 × 48 |
+
+## Bottom panel contents
+- **Event timeline** (M4b-T5, T6): axis inset 40 px each side, at y = 54 of the 164 px content; markers 2 × 18 (danger 4 × 34 with a bold "⚠" label, your changes 2 × 12 grey), labels in two rows (danger first, no overlap), tick labels in 9 px mono at the bottom, "t = mm:ss.mmm" top left. Playhead 2 × 60 in `--color-primary` with a 14 × 50 scrubber handle (`role="slider"`, `aria-valuetext` "41 seconds, after b1 crashed"; ← / → 1 s, Shift+← / → markers, Home, End, Esc). Clicking the axis or a marker rewinds there.
+- **Read-only past** (M4b-T6): palette items, hover-toolbar buttons and the properties form stay visible but disabled, with the reason as tooltip or a visible note; connecting, dropping, deleting and dragging nodes are off. Selecting, hovering, the minimap and the partition log work.
+- **Lag chart** (M4b-T7): uPlot plot plus a 184 px legend on the right (group, line style, current lag, one sentence on what lag is). Groups alternate `--color-status` / `--color-primary` with solid, dashed, dash-dot and long-dash lines and a direct label at the line end; an unknown-lag stretch is dotted ("at least n"); a group with no committed offset has a gap, never 0. Failures are thin `--color-danger` lines with "⚠"; the viewed moment is a 2 px primary line. Empty state: "No consumer group yet".
 
 ## Right panel contents
 - **Properties**: field rows 328 × 56. Topic shows stat tiles (104 × 48), partitions stepper with warning, RF, min.insync.replicas, retention, cleanup.policy, consumers, Delete. See 05b.
