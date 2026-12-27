@@ -1,13 +1,14 @@
 /**
- * App bootstrap: starts the sim worker, feeds its frames into simStore and the timeline markers
- * (markerStore), keeps the reduced-motion setting in sync, and builds the actions (the command
- * path) on top of the worker API.
+ * App bootstrap: starts the sim worker, feeds its frames into simStore, the timeline markers
+ * (markerStore) and the past canvas (past-topology), keeps the reduced-motion setting in sync, and
+ * builds the actions (the command path) on top of the worker API.
  */
 
 import { createActions, type Actions } from '../actions/actions.ts';
 import { applySimFrame } from '../stores/sim-store.ts';
 import { watchReducedMotion } from '../stores/ui-store.ts';
 import { applyMarkerFrame } from '../timeline/marker-store.ts';
+import { applyTopologyFrame, watchLivePositions } from '../timeline/past-topology.ts';
 import { simDebugHook, type SimDebugHook } from './debug-hook.ts';
 import { createSimClient, type SimClient } from './sim-client.ts';
 
@@ -33,6 +34,7 @@ export function startSim({ seed = DEFAULT_SEED, client }: StartSimOptions = {}):
   const sim = client ?? createSimClient();
   const actions = createActions({ sim: sim.api, seed });
   const stopWatching = watchReducedMotion();
+  const stopPositions = watchLivePositions();
   let stopFrames: (() => Promise<void>) | null = null;
   // An object, not a `let`: TS can't see the closure in dispose() change a local boolean.
   const life = { disposed: false };
@@ -42,6 +44,7 @@ export function startSim({ seed = DEFAULT_SEED, client }: StartSimOptions = {}):
     stopFrames = await sim.onFrames((frame) => {
       applySimFrame(frame);
       applyMarkerFrame(frame);
+      applyTopologyFrame(frame);
     });
     if (!life.disposed) await actions.init();
   })();
@@ -53,6 +56,7 @@ export function startSim({ seed = DEFAULT_SEED, client }: StartSimOptions = {}):
     dispose: () => {
       life.disposed = true;
       stopWatching();
+      stopPositions();
       void stopFrames?.();
       sim.dispose();
     },

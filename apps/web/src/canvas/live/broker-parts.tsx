@@ -9,6 +9,7 @@ import { NodeToolbar, Position } from '@xyflow/react';
 import { useActions } from '../../actions/actions-context.tsx';
 import { useSimStore } from '../../stores/sim-store.ts';
 import { useUiStore } from '../../stores/ui-store.ts';
+import { editButtonProps, useReadOnly } from '../../timeline/read-only.ts';
 import type { HoverToolbar } from './live-parts.tsx';
 import { useBroker, useController } from './use-live.ts';
 
@@ -84,7 +85,7 @@ export function useBrokerFrameClass(brokerId: string): string {
 }
 
 const TOOL_BUTTON =
-  'flex h-7 items-center gap-1.5 rounded px-2 text-xs text-surface hover:bg-surface/15 focus-visible:outline-2 focus-visible:outline-surface';
+  'flex h-7 items-center gap-1.5 rounded px-2 text-xs text-surface hover:bg-surface/15 focus-visible:outline-2 focus-visible:outline-surface aria-disabled:cursor-not-allowed aria-disabled:text-surface/50 aria-disabled:hover:bg-transparent';
 
 /** What each action does, for its tooltip (M4 Q3): the difference is the lesson. */
 export const BROKER_ACTION_HELP = {
@@ -99,6 +100,11 @@ export function BrokerToolbar({ brokerId, toolbar }: { brokerId: string; toolbar
   const actions = useActions();
   const broker = useBroker(brokerId);
   const down = isDown(broker?.state);
+  // Read-only in the past (M4b-T6): disabled with the reason as tooltip, not hidden.
+  const readOnly = useReadOnly();
+  const run = (act: () => unknown) => () => {
+    if (readOnly === null) void act();
+  };
   return (
     <NodeToolbar isVisible={toolbar.visible} position={Position.Top} offset={6}>
       <div
@@ -119,11 +125,9 @@ export function BrokerToolbar({ brokerId, toolbar }: { brokerId: string; toolbar
           <button
             type="button"
             className={TOOL_BUTTON}
-            title={BROKER_ACTION_HELP.restart}
+            {...editButtonProps(readOnly, BROKER_ACTION_HELP.restart)}
             aria-label={`Restart broker ${brokerId}`}
-            onClick={() => {
-              void actions.restartBroker(brokerId);
-            }}
+            onClick={run(() => actions.restartBroker(brokerId))}
           >
             <span aria-hidden="true">▶</span>Restart
           </button>
@@ -132,23 +136,19 @@ export function BrokerToolbar({ brokerId, toolbar }: { brokerId: string; toolbar
             <button
               type="button"
               className={TOOL_BUTTON}
-              title={BROKER_ACTION_HELP.kill}
+              {...editButtonProps(readOnly, BROKER_ACTION_HELP.kill)}
               aria-label={`Kill broker ${brokerId}`}
-              onClick={() => {
-                void actions.killBroker(brokerId);
-              }}
+              onClick={run(() => actions.killBroker(brokerId))}
             >
               <span aria-hidden="true">✕</span>Kill (crash)
             </button>
             <button
               type="button"
               className={TOOL_BUTTON}
-              title={BROKER_ACTION_HELP.stop}
+              {...editButtonProps(readOnly, BROKER_ACTION_HELP.stop)}
               aria-label={`Stop broker ${brokerId}`}
               disabled={broker?.state === 'shutting-down'}
-              onClick={() => {
-                void actions.stopBroker(brokerId);
-              }}
+              onClick={run(() => actions.stopBroker(brokerId))}
             >
               <span aria-hidden="true">■</span>Stop (shutdown)
             </button>

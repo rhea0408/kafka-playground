@@ -7,10 +7,15 @@
  * The module talks to a `SimPort`: the worker client in the app, an in-process `SimHost` in tests.
  */
 
-import type { Command, ConfigPatch, DispatchResult } from '@kp/engine';
+import type { Command, ConfigPatch, DispatchResult, SimTime } from '@kp/engine';
 import { parseComponent, type Component, type ComponentKind } from '@kp/schema';
 import { groupNodeId, membersOf } from '../canvas/flow-mapping.ts';
-import type { SimApi, StepResult } from '../sim/protocol.ts';
+import {
+  CANCELLED_REASON,
+  type RewindTarget,
+  type SimApi,
+  type StepResult,
+} from '../sim/protocol.ts';
 import {
   findComponent,
   nextComponentId,
@@ -26,6 +31,7 @@ import {
   type XYPosition,
 } from '../stores/topology-store.ts';
 import { deselect, pushToast } from '../stores/ui-store.ts';
+import { restoreLiveTopology } from '../timeline/past-topology.ts';
 
 type Promisable<T> = T | Promise<T>;
 type PortMethod<K extends keyof SimApi> = (
@@ -40,6 +46,10 @@ export interface SimPort {
   readonly pause: PortMethod<'pause'>;
   readonly step: PortMethod<'step'>;
   readonly setSpeed: PortMethod<'setSpeed'>;
+  readonly preview: PortMethod<'preview'>;
+  readonly rewindTo: PortMethod<'rewindTo'>;
+  readonly backToLive: PortMethod<'backToLive'>;
+  readonly continueFromHere: PortMethod<'continueFromHere'>;
 }
 
 export type AddResult =
@@ -87,8 +97,22 @@ export interface Actions {
   readonly pause: () => Promise<void>;
   readonly step: () => Promise<StepResult | null>;
   readonly setSpeed: (speed: number) => Promise<DispatchResult>;
-  /** Sim state back to t = 0 with the canvas as it is now (see M2-decisions T5). */
+  /**
+   * Sim state back to t = 0 with the canvas as it is now (see M2-decisions T5). In the past, "as
+   * it is now" is the live canvas: reset ends the past (M4b-T6).
+   */
   readonly reset: () => Promise<DispatchResult>;
+  /** While dragging the scrubber: the newest keyframe at or before `t`, approximate (M4b-T6). */
+  readonly preview: (t: SimTime) => Promise<DispatchResult>;
+  /**
+   * Shows the exact state at a moment of the run (read-only). A rewind that a newer one cancelled
+   * resolves `{ ok: false }` without a toast.
+   */
+  readonly rewindTo: (target: RewindTarget) => Promise<DispatchResult>;
+  /** Leaves the past: the live run, paused, as it was. */
+  readonly backToLive: () => Promise<void>;
+  /** Makes the viewed moment the live run; the recorded run after it is dropped. */
+  readonly continueFromHere: () => Promise<DispatchResult>;
 }
 
 export interface ActionsOptions {
@@ -147,7 +171,10 @@ export function createActions({ sim, seed }: ActionsOptions): Actions {
 
   return {
     init,
-    reset: init,
+    reset: () => {
+      restoreLiveTopology();
+      return init();
+    },
 
     addComponent: async (kind, position, config = {}) => {
       // Reserve the id until the engine answers, so two quick drops don't both pick "p2" (F-f).
@@ -270,5 +297,21 @@ export function createActions({ sim, seed }: ActionsOptions): Actions {
       return result;
     },
     setSpeed: async (speed) => report(await call(() => sim.setSpeed(speed))),
+
+    preview: async (t) => report(await call(() => sim.preview(t))),
+    rewindTo: async (target) => {
+      const result = await call(() => sim.rewindTo(target));
+      if (!result.ok && result.reason === CANCELLED_REASON) return result;
+      return report(result);
+    },
+    backToLive: async () => {
+      report(
+        await call(async () => {
+          await sim.backToLive();
+          return { ok: true } as const;
+        }),
+      );
+    },
+    continueFromHere: async () => report(await call(() => sim.continueFromHere())),
   };
 }

@@ -39,6 +39,11 @@ export interface SimState {
   readonly rebuild: RebuildProgress | null;
   /** Lag samples of the live run, oldest first, at most `MAX_LAG_SAMPLES` (M4b-T3). */
   readonly lag: readonly LagSample[];
+  /**
+   * The shown state is a keyframe preview (scrubber drag): up to one keyframe interval older than
+   * `t` says. True from a `preview` full frame until the next full frame (M4b-T6).
+   */
+  readonly previewing: boolean;
 }
 
 export const INITIAL_SIM_STATE: SimState = {
@@ -52,6 +57,7 @@ export const INITIAL_SIM_STATE: SimState = {
   liveT: 0,
   rebuild: null,
   lag: [],
+  previewing: false,
 };
 
 export const useSimStore = create<SimState>()(() => INITIAL_SIM_STATE);
@@ -109,6 +115,7 @@ export function applySimFrame(frame: SimFrame, limit: number = EVENT_LIST_SIZE):
     liveT: frame.liveT,
     rebuild: frame.rebuild,
     lag: appendLag(frame.kind === 'full' ? frame.lagHistory : prev.lag, frame.lag),
+    previewing: frame.kind === 'full' ? frame.reason === 'preview' : prev.previewing,
   });
   for (const listener of [...frameListeners]) {
     try {

@@ -38,6 +38,16 @@ export const SNAPSHOT_RECORDS_PER_PARTITION = 200;
 /** Result of a host call that can be refused. Same shape as the engine's `DispatchResult`. */
 export type HostResult = DispatchResult;
 
+/** Why the host refuses `dispatch` in the past (Q2). */
+export const PAST_DISPATCH_REASON =
+  'You are viewing the past. Go back to live, or continue from here, to change the run.';
+/** Why `continueFromHere` waits after a `preview`. */
+export const PREVIEW_REASON = 'Release the scrubber first: the preview is approximate.';
+/** Why `continueFromHere` waits during a rebuild. */
+export const REBUILDING_REASON = 'The past is being rebuilt. Wait for it, or go back to live.';
+/** What a `rewindTo` resolves with when a newer request cancelled it: not an error to show. */
+export const CANCELLED_REASON = 'Cancelled by a newer request.';
+
 export interface InitOptions {
   readonly seed: number;
   readonly topology: TopologyInput;

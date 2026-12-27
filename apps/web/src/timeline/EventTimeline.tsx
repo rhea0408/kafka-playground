@@ -7,10 +7,26 @@
  *
  * Only this component reads the sim time, so 30 frames per second re-render the timeline, not
  * the whole bottom panel.
+ *
+ * Scrubber (M4b-T6, B6): the playhead has a 14 × 50 handle. Dragging it shows keyframe previews (at
+ * most one per animation frame) and rewinds to the exact moment on release; clicking the axis or a
+ * marker rewinds without a drag. The handle is a `role="slider"`: ← / → 1 s, Shift+← / → previous
+ * or next marker, Home the start, End live, Esc cancels a drag. The state changes at once, with no
+ * easing, so there is nothing to turn off under reduced motion.
  */
 
-import { formatSimTime } from '@kp/engine';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatSimTime, type SimTime } from '@kp/engine';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from 'react';
+import { useActions } from '../actions/actions-context.tsx';
 import { useSimStore } from '../stores/sim-store.ts';
 import { useUiStore } from '../stores/ui-store.ts';
 import {
@@ -22,7 +38,8 @@ import {
   type Cluster,
 } from './layout.ts';
 import { useMarkerStore } from './marker-store.ts';
-import { markerTooltip, visibleMarkers } from './markers.ts';
+import { markerTooltip, visibleMarkers, type Marker } from './markers.ts';
+import { approxTime, keyTarget, sliderText, type ScrubTarget } from './scrub.ts';
 
 /** Axis inset from the panel's left and right edges (wireframe: 40 px). */
 export const AXIS_INSET_PX = 40;
@@ -30,6 +47,81 @@ export const AXIS_INSET_PX = 40;
 export const DEFAULT_AXIS_WIDTH = 740;
 const HEIGHT = 164;
 const AXIS_Y = 54;
+/** Scrubber handle (B6): 14 × 50, centred on the playhead. */
+const HANDLE_W = 14;
+const HANDLE_H = 50;
+
+const requestFrame = (run: () => void): number =>
+  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+const cancelFrame = (id: number): void => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+  else clearTimeout(id);
+};
+
+/** A drag of the handle in progress. */
+interface Drag {
+  readonly pointerId: number;
+  /** Time under the pointer. */
+  readonly t: SimTime;
+  /** Where the run was shown before the drag, for Esc. */
+  readonly from: ScrubTarget;
+  /** Whether a preview was sent (Esc then has something to undo). */
+  readonly previewed: boolean;
+}
+
+/**
+ * The scrubber's state and commands. `target` is a requested moment still being rebuilt: the
+ * playhead shows it at once, and the next key press counts from it.
+ */
+function useScrubber(liveT: SimTime) {
+  const actions = useActions();
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [target, setTarget] = useState<SimTime | null>(null);
+  const request = useRef(0);
+  const frame = useRef<{ id: number; t: SimTime } | null>(null);
+
+  const cancelPreview = useCallback(() => {
+    if (frame.current !== null) cancelFrame(frame.current.id);
+    frame.current = null;
+  }, []);
+  useEffect(() => cancelPreview, [cancelPreview]);
+
+  const go = useCallback(
+    (to: ScrubTarget) => {
+      cancelPreview();
+      const id = ++request.current;
+      if (to === 'live' || to.t >= liveT) {
+        setTarget(null);
+        void actions.backToLive();
+        return;
+      }
+      setTarget(to.t);
+      void actions.rewindTo({ t: to.t }).finally(() => {
+        if (request.current === id) setTarget(null);
+      });
+    },
+    [actions, cancelPreview, liveT],
+  );
+
+  /** At most one preview per animation frame: the newest time wins. */
+  const preview = useCallback(
+    (t: SimTime) => {
+      if (frame.current !== null) {
+        frame.current.t = t;
+        return;
+      }
+      const pending = { id: 0, t };
+      pending.id = requestFrame(() => {
+        frame.current = null;
+        void actions.preview(pending.t);
+      });
+      frame.current = pending;
+    },
+    [actions],
+  );
+
+  return { drag, setDrag, target, go, preview, cancelPreview };
+}
 
 /** Width of an element, kept up to date with a ResizeObserver. */
 function useWidth<T extends Element>() {
@@ -58,7 +150,10 @@ export function EventTimeline() {
   const markers = useMarkerStore((s) => s.markers);
   const version = useMarkerStore((s) => s.version);
   const showInternal = useUiStore((s) => s.showInternalTopics);
+  const previewing = useSimStore((s) => s.previewing);
   const [ref, measured] = useWidth<HTMLDivElement>();
+  const scrub = useScrubber(liveT);
+  const { drag, setDrag, target, go, preview, cancelPreview } = scrub;
 
   const axisWidth = measured > 0 ? measured - 2 * AXIS_INSET_PX : DEFAULT_AXIS_WIDTH;
   const scale = useMemo(() => timeScale(liveT, axisWidth), [liveT, axisWidth]);
@@ -70,8 +165,71 @@ export function EventTimeline() {
   const clusters = useMemo(() => clusterMarkers(shown, scale), [shown, scale]);
   const labels = useMemo(() => placeLabels(clusters, scale.width), [clusters, scale.width]);
   const tickTimes = ticks(scale);
-  const playX = scale.x(t);
-  const past = mode === 'past';
+  // The handle follows the pointer while dragging and a requested moment while it is rebuilt.
+  const shownT = drag?.t ?? target ?? t;
+  const playX = scale.x(shownT);
+  const past = mode === 'past' || drag !== null || target !== null;
+  const approx = drag !== null || (previewing && target === null);
+  /** Sim time under a client x (clamped to the run). */
+  const timeAt = (clientX: number): SimTime => {
+    const left = ref.current?.getBoundingClientRect().left ?? 0;
+    return Math.min(scale.t(clientX - left - AXIS_INSET_PX), liveT);
+  };
+
+  const onAxisClick = (event: MouseEvent) => {
+    go({ t: timeAt(event.clientX) });
+  };
+  const onMarkerClick = (marker: Marker) => {
+    // The marker's own event: the state right after it (everything at its time applied).
+    go({ t: marker.t });
+  };
+
+  const onHandleDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({
+      pointerId: event.pointerId,
+      t: shownT,
+      from: past ? { t: shownT } : 'live',
+      previewed: false,
+    });
+  };
+  const onHandleMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const at = timeAt(event.clientX);
+    if (at === drag.t) return;
+    setDrag({ ...drag, t: at, previewed: true });
+    preview(at);
+  };
+  const onHandleUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    setDrag(null);
+    if (drag.previewed) go({ t: drag.t });
+  };
+  const cancelDrag = () => {
+    if (drag === null) return;
+    setDrag(null);
+    cancelPreview();
+    if (drag.previewed) go(drag.from);
+  };
+  const onHandleKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      if (drag !== null) {
+        event.preventDefault();
+        cancelDrag();
+      }
+      return;
+    }
+    if (drag !== null) return;
+    const to = keyTarget(event.key, event.shiftKey, shownT, liveT, shown);
+    if (to === null) return;
+    event.preventDefault();
+    if (to === 'live' && !past) return;
+    go(to);
+  };
+
   const dangers = clusters.reduce(
     (n, c) => n + c.markers.filter((m) => m.severity === 'danger').length,
     0,
@@ -80,7 +238,8 @@ export function EventTimeline() {
   return (
     <div ref={ref} className="relative h-full min-h-[164px] w-full" data-testid="event-timeline">
       <p className="absolute left-10 top-2.5 font-mono text-[10px] text-status/70">
-        t = {formatSimTime(t)}
+        {/* A preview shows a keyframe up to one interval old: only "≈ mm:ss" until it settles. */}
+        {approx ? `t ${approxTime(shownT)}` : `t = ${formatSimTime(shownT)}`}
         {past ? ` of ${formatSimTime(liveT)}` : ''}
       </p>
       {shown.length === 0 && (
@@ -94,9 +253,19 @@ export function EventTimeline() {
         width={scale.width + 2 * AXIS_INSET_PX}
         height={HEIGHT}
         role="img"
-        aria-label={`Event timeline from 0:00 to ${tickLabel(scale.end)}: ${String(shown.length)} markers, ${String(dangers)} failures. ${past ? `Viewing ${formatSimTime(t)}.` : 'Live.'}`}
+        aria-label={`Event timeline from 0:00 to ${tickLabel(scale.end)}: ${String(shown.length)} markers, ${String(dangers)} failures. ${past ? `Viewing ${formatSimTime(shownT)}.` : 'Live.'}`}
       >
         <g transform={`translate(${String(AXIS_INSET_PX)} 0)`}>
+          {/* Click anywhere along the axis to see that moment (the handle is the keyboard way). */}
+          <rect
+            x={0}
+            y={20}
+            width={scale.width}
+            height={HEIGHT - 32}
+            className="cursor-pointer fill-transparent"
+            onClick={onAxisClick}
+            data-testid="timeline-axis"
+          />
           <line
             x1={0}
             x2={scale.width}
@@ -119,7 +288,7 @@ export function EventTimeline() {
             </g>
           ))}
           {clusters.map((c) => (
-            <ClusterMark key={c.lead.seq} cluster={c} />
+            <ClusterMark key={c.lead.seq} cluster={c} onClick={onMarkerClick} />
           ))}
           {labels.map((l) => (
             <text
@@ -146,7 +315,7 @@ export function EventTimeline() {
                 y={20}
                 width={Math.max(scale.width - playX, 0)}
                 height={HEIGHT - 32}
-                className="fill-surface/60"
+                className="pointer-events-none fill-surface/60"
                 data-testid="timeline-future"
               />
               <line
@@ -173,24 +342,61 @@ export function EventTimeline() {
             y={AXIS_Y - 30}
             width={2}
             height={60}
-            className="fill-primary"
+            className="pointer-events-none fill-primary"
             data-testid="timeline-playhead"
           />
         </g>
       </svg>
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label="Viewed time"
+        aria-orientation="horizontal"
+        aria-valuemin={0}
+        aria-valuemax={liveT}
+        aria-valuenow={shownT}
+        aria-valuetext={sliderText(shownT, !past, shown)}
+        title="Drag to look at an earlier moment. Arrow keys: 1 s; Shift+arrows: markers; End: live."
+        data-testid="timeline-handle"
+        className="absolute cursor-ew-resize touch-none rounded-[3px] border-2 border-surface bg-primary shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        style={{
+          left: AXIS_INSET_PX + playX - HANDLE_W / 2,
+          top: AXIS_Y - HANDLE_H / 2,
+          width: HANDLE_W,
+          height: HANDLE_H,
+        }}
+        onPointerDown={onHandleDown}
+        onPointerMove={onHandleMove}
+        onPointerUp={onHandleUp}
+        onPointerCancel={cancelDrag}
+        onKeyDown={onHandleKey}
+      />
     </div>
   );
 }
 
-/** One marker or cluster: size and weight say danger, never color alone. */
-function ClusterMark({ cluster }: { cluster: Cluster }) {
+/** One marker or cluster: size and weight say danger, never color alone. Click: its moment. */
+function ClusterMark({
+  cluster,
+  onClick,
+}: {
+  cluster: Cluster;
+  onClick: (marker: Marker) => void;
+}) {
   const danger = cluster.severity === 'danger';
   const muted = cluster.severity === 'muted';
   const w = danger ? 4 : 2;
   const h = danger ? 34 : muted ? 12 : 18;
   const tooltip = markerTooltip(cluster.markers).join('\n');
   return (
-    <g data-testid="timeline-marker" data-severity={cluster.severity}>
+    <g
+      data-testid="timeline-marker"
+      data-severity={cluster.severity}
+      className="cursor-pointer"
+      onClick={() => {
+        onClick(cluster.lead);
+      }}
+    >
       <title>{tooltip}</title>
       <rect
         x={cluster.x - w / 2}
@@ -198,6 +404,14 @@ function ClusterMark({ cluster }: { cluster: Cluster }) {
         width={w}
         height={h}
         className={danger ? 'fill-danger' : muted ? 'fill-border' : 'fill-status/70'}
+      />
+      {/* After the mark (tests read the first rect). A wider transparent hit area: the marks are 2–4 px wide. */}
+      <rect
+        x={cluster.x - 4}
+        y={AXIS_Y - h / 2}
+        width={8}
+        height={h}
+        className="fill-transparent"
       />
       {cluster.markers.length > 1 && (
         <circle
