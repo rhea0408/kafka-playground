@@ -299,9 +299,10 @@ describe('SimHost rebuilds in slices', () => {
       expect(p).toBeGreaterThanOrEqual(0);
       expect(p).toBeLessThanOrEqual(1);
     }
-    // Progress frames change nothing.
+    // Progress frames change nothing and carry no events.
     for (const f of frames.filter((fr) => fr.rebuild !== null)) {
       expect(f.kind === 'diff' && Object.keys(f.diff)).toEqual([]);
+      expect(f.events).toEqual([]);
     }
     const past = lastFull(frames);
     expect(past.snapshot).toEqual(nodeRun(host.commandLog(), 12_000).engine.getSnapshot());
@@ -317,5 +318,85 @@ describe('SimHost rebuilds in slices', () => {
     expect(await rebuild).toMatchObject({ ok: false });
     expect(host.status()).toMatchObject({ mode: 'live', rebuilding: false, t: 20_000 });
     expect(lastFull(frames)).toMatchObject({ reason: 'live', snapshot: live });
+  });
+
+  it('a forward rewind reuses the view: little work, still exact', async () => {
+    const { world, host, frames } = recordedRun(5);
+    const fromScratch = host.rewindTo({ t: 15_000 });
+    const scratchSlices = await world.runSlices();
+    await fromScratch;
+    const forward = host.rewindTo({ t: 15_200 });
+    const forwardSlices = await world.runSlices();
+    expect(await forward).toEqual({ ok: true });
+    expect(scratchSlices).toBeGreaterThan(2);
+    expect(forwardSlices).toBeLessThanOrEqual(1);
+    expect(lastFull(frames).snapshot).toEqual(
+      nodeRun(host.commandLog(), 15_200).engine.getSnapshot(),
+    );
+  });
+
+  it('a reused view cancelled half-way is rebuilt when the next target is behind it (T2-5)', async () => {
+    const { world, host, frames } = recordedRun(5);
+    await Promise.all([host.rewindTo({ t: 1000 }), world.runSlices()]);
+    const forward = host.rewindTo({ t: 18_000 }); // reuses the view at 1000
+    await world.runSlices(2);
+    expect(host.status()).toMatchObject({ rebuilding: true, t: 1000 });
+    // Between what is shown (1000) and where the half-moved engine already is.
+    const back = host.rewindTo({ t: 2000 });
+    await world.runSlices();
+    expect(await forward).toMatchObject({ ok: false });
+    expect(await back).toEqual({ ok: true });
+    expect(lastFull(frames).snapshot).toEqual(
+      nodeRun(host.commandLog(), 2000).engine.getSnapshot(),
+    );
+  });
+
+  it('setSpeed and a new subscriber during a rebuild see no half-rebuilt state', async () => {
+    const { world, host, frames } = recordedRun(5);
+    await Promise.all([host.rewindTo({ t: 1000 }), world.runSlices()]);
+    const shown = lastFull(frames).snapshot;
+    const forward = host.rewindTo({ t: 18_000 });
+    await world.runSlices(2);
+    const start = frames.length;
+    host.setSpeed(2);
+    const late: SimFrame[] = [];
+    host.subscribe((f) => late.push(f));
+    for (const f of frames.slice(start)) {
+      expect(f.kind === 'diff' && Object.keys(f.diff)).toEqual([]);
+      expect(f.t).toBe(1000);
+    }
+    expect(late[0]).toMatchObject({ kind: 'full', t: 1000, snapshot: shown });
+    await world.runSlices();
+    expect(await forward).toEqual({ ok: true });
+    expect(late.at(-1)).toMatchObject({ kind: 'full', reason: 'past', t: 18_000 });
+  });
+
+  it('rewinding while watching delivers the watched events first, never on a progress frame', async () => {
+    const { world, host, frames } = recordedRun(5);
+    await Promise.all([host.rewindTo({ t: 1000 }), world.runSlices()]);
+    host.play();
+    world.advance(200);
+    const rebuild = host.rewindTo({ t: 15_000 });
+    await world.runSlices();
+    expect(await rebuild).toEqual({ ok: true });
+    for (const f of frames.filter((fr) => fr.rebuild !== null)) expect(f.events).toEqual([]);
+  });
+
+  it('a live run stopped mid-millisecond (after single steps) rewinds and returns exactly', async () => {
+    const a = recordedRun();
+    const b = recordedRun();
+    for (const host of [a.host, b.host]) for (let i = 0; i < 7; i++) host.step();
+    const liveT = a.host.status().t;
+    expect(await a.host.rewindTo({ t: liveT - 3000 })).toEqual({ ok: true });
+    a.host.setSpeed(10);
+    a.host.play();
+    a.world.advance(1000); // watches to the live end
+    expect(a.host.status()).toMatchObject({ mode: 'live', t: liveT });
+    for (const host of [a.host, b.host]) {
+      host.step();
+      host.stepBy(2000);
+    }
+    expect(a.host.eventLogHash()).toBe(b.host.eventLogHash());
+    expect(snapshotOf(a.frames)).toEqual(snapshotOf(b.frames));
   });
 });

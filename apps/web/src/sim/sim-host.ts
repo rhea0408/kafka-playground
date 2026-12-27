@@ -99,6 +99,8 @@ interface View {
 interface Rebuild {
   readonly token: number;
   progress: number;
+  /** What subscribers see while it runs (a reused view engine moves on underneath). */
+  readonly shown: EngineSnapshot;
 }
 
 export class SimHost implements SimApi {
@@ -205,20 +207,23 @@ export class SimHost implements SimApi {
   step(): StepResult {
     const live = this.#requireEngine();
     if (this.#rebuild !== null) return { stepped: false, t: this.#shownTime() };
+    const wasPast = this.#view !== null;
     this.#stop();
     const view = this.#view;
+    // Stopping a watch that just reached the live end already returned to live: don't step on.
+    if (wasPast && view === null) return { stepped: false, t: live.now() };
     if (view === null) {
       const stepped = live.step();
       this.#flush(true);
       return { stepped, t: live.now() };
     }
-    if (!this.#atLiveEnd(view)) view.replay.step();
+    const stepped = !this.#atLiveEnd(view) && view.replay.step();
     if (this.#atLiveEnd(view)) {
       this.#enterLive('live');
-      return { stepped: true, t: live.now() };
+      return { stepped, t: live.now() };
     }
     this.#flush(true);
-    return { stepped: true, t: view.replay.engine.now() };
+    return { stepped, t: view.replay.engine.now() };
   }
 
   stepBy(ms: number): HostResult {
@@ -227,8 +232,10 @@ export class SimHost implements SimApi {
       return { ok: false, reason: `stepBy needs a whole number of ms ≥ 1, got ${String(ms)}` };
     }
     if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    const wasPast = this.#view !== null;
     this.#stop();
     const view = this.#view;
+    if (wasPast && view === null) return { ok: true }; // the watch reached the live end
     if (view === null) {
       live.runUntil(live.now() + ms);
     } else {
@@ -264,7 +271,7 @@ export class SimHost implements SimApi {
       // Deliver what is pending to the existing subscribers first, so the new one's history
       // holds only delivered events and the next frame repeats none of them.
       this.#flush(false);
-      this.#lastSent ??= this.#shown().getSnapshot();
+      this.#lastSent ??= this.#rebuild?.shown ?? this.#shown().getSnapshot();
       onFrame(this.#fullFrame('subscribe', this.#lastSent, this.#shownHistory().toArray()));
     }
     this.#subscribers.set(token, onFrame);
@@ -346,47 +353,58 @@ export class SimHost implements SimApi {
     }
 
     this.#stop();
-    // Deliver the live run's last events before the frames switch to the past.
-    if (this.#view === null && this.#rebuild === null) this.#flush(false);
+    // Deliver the events of what was shown (the live run, or a watched past) before the rebuild.
+    this.#flush(false);
+    const shown = this.#rebuild?.shown ?? this.#lastSent ?? this.#shown().getSnapshot();
     const token = ++this.#rebuildToken;
-    const rebuild: Rebuild = { token, progress: 0 };
+    const rebuild: Rebuild = { token, progress: 0, shown };
     this.#rebuild = rebuild;
 
     // Going forward in the past reuses the view engine; going back builds a new one.
     const current = this.#view;
     const view = current !== null && canReach(current, target) ? current : this.#newView(initial);
-    const goal = 't' in target ? target.t : (view.log[target.beforeCommand]?.t ?? 0);
-    // Time-based part: every chunk is a runUntil. Before a command, stop 1 ms short of its time
-    // (commands before it at that time are applied by runToCommand below).
-    const chunkGoal = 't' in target ? goal : Math.max(goal - 1, 0);
-    let chunk = FIRST_CHUNK_SIM_MS;
-    let sliceStart = this.#now();
-    for (;;) {
-      const engine = view.replay.engine;
-      if (engine.now() >= chunkGoal) break;
-      const to = Math.min(chunkGoal, engine.now() + chunk);
-      const started = this.#now();
-      view.replay.runUntil(to);
-      const took = this.#now() - started;
-      // Keep each chunk to about a fifth of a slice, so a slice rarely overshoots.
-      if (took < this.#sliceMs / 10) chunk *= 2;
-      else if (took > this.#sliceMs / 4) chunk = Math.max(1, Math.floor(chunk / 2));
-      if (this.#now() - sliceStart >= this.#sliceMs) {
-        rebuild.progress = goal === 0 ? 1 : Math.min(1, engine.now() / goal);
-        this.#sendProgress();
-        await new Promise<void>((resolve) => {
-          this.#scheduleSlice(resolve);
-        });
-        if (this.#rebuildToken !== token) {
-          if (current !== view) view.unlisten();
-          return { ok: false, reason: CANCELLED_REASON };
+    try {
+      const goal = 't' in target ? target.t : (view.log[target.beforeCommand]?.t ?? 0);
+      // Time-based part: every chunk is a runUntil. Before a command, stop 1 ms short of its time
+      // (commands before it at that time are applied by runToCommand below).
+      const chunkGoal = 't' in target ? goal : Math.max(goal - 1, 0);
+      let chunk = FIRST_CHUNK_SIM_MS;
+      let sliceStart = this.#now();
+      for (;;) {
+        const engine = view.replay.engine;
+        if (engine.now() >= chunkGoal) break;
+        const to = Math.min(chunkGoal, engine.now() + chunk);
+        const started = this.#now();
+        view.replay.runUntil(to);
+        const took = this.#now() - started;
+        // Keep each chunk to about a fifth of a slice, so a slice rarely overshoots.
+        if (took < this.#sliceMs / 10) chunk *= 2;
+        else if (took > this.#sliceMs / 4) chunk = Math.max(1, Math.floor(chunk / 2));
+        if (this.#now() - sliceStart >= this.#sliceMs) {
+          rebuild.progress = goal === 0 ? 1 : Math.min(1, engine.now() / goal);
+          this.#sendProgress();
+          await new Promise<void>((resolve) => {
+            this.#scheduleSlice(resolve);
+          });
+          if (this.#rebuildToken !== token) {
+            if (current !== view) view.unlisten();
+            return { ok: false, reason: CANCELLED_REASON };
+          }
+          sliceStart = this.#now();
         }
-        sliceStart = this.#now();
       }
+      if ('t' in target) view.replay.runUntil(target.t);
+      else view.replay.runToCommand(target.beforeCommand);
+    } catch (error) {
+      // A replay that throws (an engine bug: "replay diverged") must not leave the host stuck in
+      // a rebuild. Show the live run, which is untouched, and report it.
+      if (current !== view) view.unlisten();
+      if (this.#rebuildToken === token) {
+        this.#rebuild = null;
+        this.#enterLive('live');
+      }
+      throw error;
     }
-    if ('t' in target) view.replay.runUntil(target.t);
-    else view.replay.runToCommand(target.beforeCommand);
-
     this.#rebuild = null;
     if (current !== null && current !== view) current.unlisten();
     this.#view = view;
@@ -400,17 +418,17 @@ export class SimHost implements SimApi {
     this.#requireEngine();
     const wasRebuilding = this.#rebuild !== null;
     this.#cancelRebuild();
+    this.#stop(); // may itself reach the live end and return to live
     if (this.#view === null && !wasRebuilding) return;
-    this.#stop();
     this.#enterLive('live');
   }
 
   continueFromHere(): HostResult {
     this.#requireEngine();
     if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    this.#stop(); // a watch may reach the live end here, which leaves the past
     const view = this.#view;
     if (view === null) return { ok: false, reason: 'Not viewing the past.' };
-    this.#stop();
     // The view engine becomes the live run. Its command log holds only the commands applied so
     // far, so it is already the branch's log; the recorded run after this moment is dropped.
     view.unlisten();
@@ -443,7 +461,7 @@ export class SimHost implements SimApi {
 
   /** Sim time of what subscribers see (a rebuild may have moved the view engine on already). */
   #shownTime(): number {
-    if (this.#rebuild !== null && this.#lastSent !== null) return this.#lastSent.t;
+    if (this.#rebuild !== null) return this.#rebuild.shown.t;
     return this.#shown().now();
   }
 
@@ -568,6 +586,11 @@ export class SimHost implements SimApi {
     }
     const prev = this.#lastSent;
     if (prev === null) throw new Error('SimHost: subscribers without a base snapshot');
+    if (this.#rebuild !== null) {
+      // The view engine may be half-way through a rebuild: send no state, only progress.
+      if (force) this.#sendProgress();
+      return;
+    }
     const snapshot = this.#shown().getSnapshot();
     const diff = diffSnapshot(prev, snapshot);
     if (!force && this.#pending.length === 0 && isEmptyDiff(diff)) return;
