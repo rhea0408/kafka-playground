@@ -109,4 +109,4 @@ When the last task of a milestone is done, write `docs/milestones/M<n>-summary.m
 Also update "Current milestone" below.
 
 ## Current milestone
-**M4b** (rewind, event timeline, scrubber, lag chart): `docs/milestones/M4b-rewind-timeline.md`, decisions in `docs/milestones/M4b-decisions.md`. M4 is done (`docs/milestones/M4-summary.md`). Order: M4b → M5 → M6. Update this line when a milestone is done.
+**M5** (fidelity harness: sim vs real Kafka): `docs/milestones/M5-fidelity-harness.md` (Rhea's plan; not committed yet). M4b is done (`docs/milestones/M4b-summary.md`). Order: M5 → M6. Update this line when a milestone is done.

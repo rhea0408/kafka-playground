@@ -136,7 +136,7 @@ Consumer     { id, groupId, status: 'running'|'stopped'|'crashed', position: Map
 
 ### 4.4 Commands (UI → engine)
 Built (M1–M4): `AddComponent`, `RemoveComponent`, `Connect`, `Disconnect`, `UpdateConfig` (M2), `KillConsumer` (a crash, M3), `StopConsumer` (graceful close, M3), `RestartConsumer` (a new member, M3), `ProduceManual`, `KillBroker` (a crash), `StopBroker` (controlled shutdown) and `RestartBroker` (the process comes back with its log) (M4).
-**Not commands:** `SetSpeed`, `Step`, `Pause` / `Play` and `Reset` are calls on the worker host (`setSpeed`, `step` / `stepBy`, `pause` / `play`, `init`); Reset re-initialises the engine from the current canvas. They never change what happens in the simulation, so they stay out of the command log. Rewind (`preview`, `rewindTo`, `backToLive`, `continueFromHere`; scrubber / "Try again", §4.7, M4b) replays the command log and so is a host operation too.
+**Not commands:** `SetSpeed`, `Step`, `Pause` / `Play` and `Reset` are calls on the worker host (`setSpeed`, `step` / `stepBy`, `pause` / `play`, `init`); Reset re-initialises the engine from the current canvas. They never change what happens in the simulation, so they stay out of the command log. Rewind (`preview`, `rewindTo`, `backToLive`, `continueFromHere`; scrubber / "Try again", §4.7, built in M4b) replays the command log and so is a host operation too. In the past the host refuses `dispatch`, and the UI disables every control that would send a command.
 `UpdateConfig { id, patch }` is validated with `@kp/schema` on the merged config: topic partitions can only grow (the KRaft controller's `InvalidPartitionsException` text otherwise), producer changes apply to the next record (a rate change restarts the send schedule), consumer changes apply from the next `poll()` (a `group.id` change closes the consumer and joins the other group, M3); ids, the replication factor and the broker configs can't change (see `docs/simplifications.md`, "Config changes at run time"). A patch that changes nothing is accepted without an event or log entry.
 Each accepted command is appended to the **command log** as `{ t, afterStep, command }` (sim time plus the number of tasks already processed, so a command dispatched between two tasks of the same millisecond replays at the same place). The log is used for replay, save files, the failure replay in Fix, and CI playback.
 
@@ -167,7 +167,8 @@ Rewind rebuilds the past by **replaying the command log from the start**; there 
 - **Preview and settle:** while live, a run recorder keeps a UI keyframe every 1,000 sim-ms and a lag sample every 500 sim-ms, thinned to stay bounded (NFR-2.9). Dragging the scrubber shows the newest keyframe at or before the cursor (**preview**). Releasing rebuilds the exact state (**settle**) in slices of at most 50 ms, with progress, cancelled by a newer request (NFR-2.10).
 - **Read-only past:** `dispatch` is refused in the past (Q2). **"Continue from here"** (branch) promotes the view engine to live and drops the rest of the recorded run, with its keyframes, lag samples and markers (Q3). The engine's command log then holds only the commands applied so far, so it is the branch's log.
 - **Frames** carry `mode: 'live' | 'past'` and `liveT`; entering or leaving the past, previewing and branching send a full frame with a `reason`.
-- If settling misses NFR-2.10 for real scenes, engine checkpoints are the next step (revise ADR 0007).
+- **UI (M4b-T4–T7):** `markerStore` turns live events into timeline markers (merged within 1 s, at most 5,000; a branch drops the markers after it). The scrubber previews while dragging and settles on release. `past-topology` is the only place that switches `topologyStore` between the live canvas and the topology of the viewed moment (built from the snapshot, with the last known positions). The lag chart draws the recorder's lag samples (uPlot, loaded with its tab).
+- **Measured (M4b-T9, NFR-2.10):** rebuilding costs about 85 ms per simulated minute of the reference run (3 brokers, 25 msg/s). After a 10-minute run the worst settle takes 0.9 s and a preview 4 ms (median). Engine checkpoints aren't needed for now. If settling misses NFR-2.10 for real scenes, they are the next step (revise ADR 0007).
 
 ## 5. UI architecture (apps/web)
 
@@ -181,15 +182,15 @@ App
 │  ├─ CanvasView
 │  │   ├─ React Flow (nodes = components, edges = connections)
 │  │   ├─ MessageOverlay (Canvas2D animated dots, labeled by key)
-│  │   ├─ Banners (auto-pause / replay), warning toasts, hover toolbar
+│  │   ├─ Banners (auto-pause / replay; the past banner, M4b), warning toasts, hover toolbar
 │  │   └─ Controls (zoom, fit, minimap toggle) + MiniMap (auto-shows when content off-screen)
 │  ├─ RightPanel tabs: [What went wrong | Not quite]* · Properties · Code (Java/Go/CLI) · Partition log
 │  │      * failure tab replaces nothing; it is added first while a failure/failed fix is active
-│  ├─ BottomPanel tabs: Event timeline (scrubbable) · Event list · Lag chart   (same component everywhere)
+│  ├─ BottomPanel tabs: Event timeline (scrubbable, M4b) · Event list · Lag chart (uPlot, lazy, M4b)   (same component everywhere)
 │  └─ DialogueLayer: concept card, predict-then-run, debrief modal (3 stars / missed-star explanations)
-└─ Stores (Zustand): topologyStore, simStore (latest snapshot), levelStore, uiStore
+└─ Stores (Zustand): topologyStore, simStore (latest snapshot, mode, lag samples), markerStore (M4b), levelStore, uiStore
 ```
-- **Topology** (what's on the canvas) lives in the UI and is sent to the engine as commands. **Runtime state** (offsets, leaders, lag) comes only from engine snapshots.
+- **Topology** (what's on the canvas) lives in the UI and is sent to the engine as commands. **Runtime state** (offsets, leaders, lag) comes only from engine snapshots. In the past the canvas shows the topology of the viewed moment instead, rebuilt from its snapshot (`past-topology`, M4b-T6); the live canvas comes back on "Back to live".
 - Node components render from the snapshot: broker up/down, leader badges per partition, lag badges, ISR membership (dashed border = out of ISR).
 - Connection rules live in `schema`, shared with the engine so UI and engine always agree.
 - Colors come from the tokens in `docs/ui/ui-spec.md` (Tailwind theme / CSS variables).

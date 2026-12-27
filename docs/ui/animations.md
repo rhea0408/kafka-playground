@@ -45,10 +45,10 @@ Decided in M2-T1, see `docs/adr/0008-message-timing.md`. The engine runs at real
 | B2 | Failed objective | replay fails | Text shakes once | 400 ms | 03b |
 | B3 | "Not quite" / "What went wrong" panel | failure / failed fix | Slides in from right + fade | 250 ms ease-out | 03, 03b |
 | B4 | Star tags in "Stars still possible" | star lost | Tag greys out | 300 ms | 03b |
-| B5 | Event timeline playhead | sim clock | Playhead moves with sim time; new events drop in as markers | continuous | 02 |
-| B6 | Timeline scrubber | user drag | Dragging rewinds; canvas replays state at that time | live | 03 |
+| B5 | Event timeline playhead (M4b-T5) | sim clock | Playhead (`--color-primary`) moves with sim time; new events drop in as markers (failures, elections, rebalances, your changes); markers closer than 8 px cluster with a count; danger shows by size, bold text and "⚠", not color alone. In the past the part after the playhead is veiled and the live end keeps its tick | continuous, no easing | 02 |
+| B6 | Timeline scrubber (M4b-T6) | user drag, click or keys on the handle | Dragging shows keyframe previews ("≈ mm:ss", at most one per animation frame); release rebuilds the exact moment ("Rebuilding… n%" in the banner). The canvas shows the topology of that moment, read-only, under the past banner. The state changes at once (no easing), so nothing changes under reduced motion | live | 03 |
 | B7 | Event list | new event | Newest row slides in at bottom (auto-scroll when Follow is on) | 200 ms | 05 |
-| B8 | Lag chart | snapshot tick | Chart scrolls left continuously | 30 fps | 05 |
+| B8 | Lag chart (M4b-T7) | snapshot tick | One line per group. The x axis spans the run up to 2 minutes, then a 2-minute window scrolls left with sim time. Under reduced motion it moves only when a new lag sample arrives (every 500 sim-ms), without continuous scrolling | 30 fps | 05 |
 | B9 | Partition log rows | `RecordAppended` | New row slides up at bottom; HW / committed markers move down | 200 ms | 05c |
 | B10 | Code panel changed line | config change | Line background glows primary-tint, fades | 1.5 s | 05 |
 | B11 | Minimap | content off-screen ↔ fully visible | Fade in / out | 200 ms | 05 |
