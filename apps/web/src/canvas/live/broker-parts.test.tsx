@@ -25,6 +25,8 @@ function show(snapshot: EngineSnapshot): void {
       liveT: snapshot.t,
       rebuild: null,
       events: [],
+      lag: [],
+      lagHistory: [],
       kind: 'full',
       reason: 'init',
       snapshot,

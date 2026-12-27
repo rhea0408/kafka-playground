@@ -16,6 +16,7 @@ import {
   type SimFrame,
   type SimMode,
 } from '../sim/protocol.ts';
+import { MAX_LAG_SAMPLES, type LagSample } from '../sim/run-recorder.ts';
 
 /** Same size as the host's ring buffer, so a late subscriber's history fills the list exactly. */
 export const EVENT_LIST_SIZE = EVENT_HISTORY_SIZE;
@@ -36,6 +37,8 @@ export interface SimState {
   readonly liveT: SimTime;
   /** A rebuild of the past in progress, else null. */
   readonly rebuild: RebuildProgress | null;
+  /** Lag samples of the live run, oldest first, at most `MAX_LAG_SAMPLES` (M4b-T3). */
+  readonly lag: readonly LagSample[];
 }
 
 export const INITIAL_SIM_STATE: SimState = {
@@ -48,6 +51,7 @@ export const INITIAL_SIM_STATE: SimState = {
   mode: 'live',
   liveT: 0,
   rebuild: null,
+  lag: [],
 };
 
 export const useSimStore = create<SimState>()(() => INITIAL_SIM_STATE);
@@ -65,6 +69,24 @@ export function appendBounded<T>(
 ): readonly T[] {
   const all = added.length === 0 ? list : list.length === 0 ? added : list.concat(added);
   return all.length > limit ? all.slice(all.length - limit) : all;
+}
+
+/**
+ * Appends new lag samples. Over `MAX_LAG_SAMPLES`, keeps every second one plus the newest, as the
+ * host's recorder does, so the list stays bounded on long runs (NFR-2.9).
+ */
+export function appendLag(
+  list: readonly LagSample[],
+  added: readonly LagSample[],
+  max: number = MAX_LAG_SAMPLES,
+): readonly LagSample[] {
+  if (added.length === 0) return list;
+  const all = list.concat(added);
+  if (all.length < max) return all;
+  const kept = all.filter((_, i) => i % 2 === 0);
+  const newest = all[all.length - 1];
+  if (newest !== undefined && kept.at(-1) !== newest) kept.push(newest);
+  return kept;
 }
 
 /**
@@ -86,6 +108,7 @@ export function applySimFrame(frame: SimFrame, limit: number = EVENT_LIST_SIZE):
     mode: frame.mode,
     liveT: frame.liveT,
     rebuild: frame.rebuild,
+    lag: appendLag(frame.kind === 'full' ? frame.lagHistory : prev.lag, frame.lag),
   });
   for (const listener of [...frameListeners]) {
     try {
