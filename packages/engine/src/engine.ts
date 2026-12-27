@@ -164,7 +164,9 @@ export interface Replay {
  * that doesn't match the options (another seed, topology or engine version) throws "replay
  * diverged" when the mismatch is found.
  */
-export function createReplay(options: EngineOptions, log: readonly CommandLogEntry[]): Replay {
+export function createReplay(options: EngineOptions, recorded: readonly CommandLogEntry[]): Replay {
+  // Our own copy: the caller may pass a live engine's log, which grows if that engine goes on.
+  const log = [...recorded];
   const { engine, kernel } = createEngineInternal(options);
   let next = 0;
 
@@ -248,7 +250,9 @@ export function createReplay(options: EngineOptions, log: readonly CommandLogEnt
       checkOwnership();
       if (!Number.isInteger(index) || index < next || index >= log.length) {
         throw new RangeError(
-          `runToCommand(${String(index)}): expected an index from ${String(next)} to ${String(log.length - 1)}`,
+          next >= log.length
+            ? `runToCommand(${String(index)}): every logged command is already applied`
+            : `runToCommand(${String(index)}): expected an index from ${String(next)} to ${String(log.length - 1)}`,
         );
       }
       while (next < index) applyNextCommand();

@@ -29,3 +29,10 @@ M4b (`M4b-rewind-timeline.md`, tasks T0–T10) adds rewind, the event timeline, 
 | Q5 | How fast must it be? | New **NFR-2.10**: a preview within 100 ms while dragging; the exact state within 1.5 s after release for a 10-minute run with 3 brokers and 25 msg/s on the reference laptop. Longer runs show progress and can be cancelled. |
 | Q6 | Which events become markers? | Failures, elections, ISR changes, rebalances, lost records and player actions. Not per-record events, and not internal topics. The full list is in T4. |
 | Q7 | What happens to the live run meanwhile? | It **pauses and stays in memory**, so "Back to live" is instant. |
+
+## T1 · Engine replay
+
+| # | Decision | Alternatives | Why |
+|---|---|---|---|
+| T1-1 | `createReplay` copies the log it is given. A dispatch on `replay.engine` "releases" the replay: every later replay call throws `replay released`. A replayed command that is rejected or changes nothing throws `replay diverged`. | Keep the log by reference (a live engine's log would grow under the replay). Let a released replay go on silently. | Found by the independent review of PR #62 (P1). Branching is "dispatch on the replay's engine", so the release has to be explicit. |
+| T1-2 | The replay property also records bursts of single `step()` calls (the host's Step button), so commands land between two tasks of one millisecond, and compares them with `replay.step()` by task count and command index. | Only `runUntil` and `dispatch` (the first version). | Review of PR #62: the Step button is the one way the host leaves same-millisecond work queued when a command arrives. |

@@ -218,6 +218,18 @@ describe('createReplay', () => {
     rejected.runToCommand(0);
     expect(() => rejected.step()).toThrow(/replay diverged at entry 0: .*nope/);
     expect(createReplay(empty, []).step()).toBe(false);
+    expect(() => {
+      createReplay(empty, []).runToCommand(0);
+    }).toThrow(/already applied/);
+  });
+
+  it('keeps its own copy of the log', () => {
+    const { log, endTime } = recordedCluster();
+    const growing = [...log];
+    const replay = createReplay(options, growing);
+    growing.push({ t: endTime, afterStep: 0, command: { type: 'KillBroker', id: 'b1' } });
+    replay.runUntil(endTime);
+    expect(replay.engine.commandLog).toEqual(log);
   });
 
   it('an empty log replays as a plain run', () => {

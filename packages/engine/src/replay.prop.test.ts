@@ -5,6 +5,9 @@
  * - after each `runUntil(t)` of the original, against `replay.runUntil(t)` (only where no later
  *   command shares that millisecond: `replay.runUntil(t)` would apply it too);
  * - just before each logged command, against `replay.runToCommand(i)`.
+ * - after each burst of single `step()` calls (what the host's Step button does, which can leave
+ *   work queued in the same millisecond, so a command lands between two tasks of one instant),
+ *   against `replay.step()` up to the same task count and command index.
  * One replay visits the points in order, so many small advances are covered as well.
  */
 
@@ -20,17 +23,33 @@ const seedArb = fc.integer({ min: 0, max: 0xffffffff });
 /** KP_REPLAY_RUNS, default 60; the nightly job runs more. */
 const NUM_RUNS = runsFromEnv('KP_REPLAY_RUNS', 60);
 
+/** A test step: the general ones, plus a burst of single engine steps. */
+type RunStep = Step | { readonly kind: 'steps'; readonly n: number };
+
+/** Inserts bursts of single steps at random places in a step list. */
+const withBursts = (steps: fc.Arbitrary<Step[]>): fc.Arbitrary<RunStep[]> =>
+  fc
+    .tuple(
+      steps,
+      fc.array(fc.record({ at: fc.nat(), n: fc.integer({ min: 1, max: 40 }) }), { maxLength: 6 }),
+    )
+    .map(([list, bursts]) => {
+      const out: RunStep[] = [...list];
+      for (const { at, n } of bursts) out.splice(at % (out.length + 1), 0, { kind: 'steps', n });
+      return out;
+    });
+
+interface Seen {
+  readonly snapshot: string;
+  readonly hash: string;
+}
 type Point =
-  | { readonly kind: 'time'; readonly t: number; readonly snapshot: string; readonly hash: string }
-  | {
-      readonly kind: 'command';
-      readonly index: number;
-      readonly snapshot: string;
-      readonly hash: string;
-    };
+  | ({ readonly kind: 'time'; readonly t: number } & Seen)
+  | ({ readonly kind: 'command'; readonly index: number } & Seen)
+  | ({ readonly kind: 'steps'; readonly steps: number; readonly commands: number } & Seen);
 
 /** Runs the scenario and records the comparison points. */
-function record(seed: number, topology: TopologyInput, steps: readonly Step[]) {
+function record(seed: number, topology: TopologyInput, steps: readonly RunStep[]) {
   const engine = createEngine({ seed, topology });
   const hasher = createEventHasher();
   let count = 0;
@@ -44,7 +63,16 @@ function record(seed: number, topology: TopologyInput, steps: readonly Step[]) {
     hash: `${hasher.digest()}/${String(count)}`,
   });
   for (const step of steps) {
-    if (step.kind === 'advance') {
+    if (step.kind === 'steps') {
+      for (let i = 0; i < step.n; i++) engine.step();
+      points.push({
+        kind: 'steps',
+        steps: engine.stepsProcessed(),
+        commands: engine.commandLog.length,
+        commandsBefore: engine.commandLog.length,
+        ...here(),
+      });
+    } else if (step.kind === 'advance') {
       engine.runUntil(engine.now() + step.ms);
       points.push({
         kind: 'time',
@@ -64,12 +92,12 @@ function record(seed: number, topology: TopologyInput, steps: readonly Step[]) {
   const log = engine.commandLog;
   // A time point is a valid runUntil target only if no later command shares its millisecond.
   const valid = points.filter(
-    (p) => p.kind === 'command' || (log[p.commandsBefore]?.t ?? Infinity) > p.t,
+    (p) => p.kind !== 'time' || (log[p.commandsBefore]?.t ?? Infinity) > p.t,
   );
   return { log, points: valid };
 }
 
-function checkReplay(seed: number, topology: TopologyInput, steps: readonly Step[]): number {
+function checkReplay(seed: number, topology: TopologyInput, steps: readonly RunStep[]): number {
   const { log, points } = record(seed, topology, steps);
   const replay = createReplay({ seed, topology }, log);
   const hasher = createEventHasher();
@@ -80,7 +108,15 @@ function checkReplay(seed: number, topology: TopologyInput, steps: readonly Step
   });
   for (const point of points) {
     if (point.kind === 'time') replay.runUntil(point.t);
-    else replay.runToCommand(point.index);
+    else if (point.kind === 'command') replay.runToCommand(point.index);
+    else {
+      const { engine } = replay;
+      while (engine.stepsProcessed() < point.steps || replay.nextCommand < point.commands) {
+        if (!replay.step()) break;
+      }
+      expect(engine.stepsProcessed()).toBe(point.steps);
+      expect(replay.nextCommand).toBe(point.commands);
+    }
     expect(`${hasher.digest()}/${String(count)}`).toBe(point.hash);
     expect(JSON.stringify(replay.engine.getSnapshot())).toBe(point.snapshot);
   }
@@ -156,7 +192,7 @@ describe('rewind by replay (fast-check)', { timeout: Math.max(60_000, NUM_RUNS *
   it('replaying to any recorded time or command gives the original snapshot and events', () => {
     let checked = 0;
     fc.assert(
-      fc.property(seedArb, topologyArb, stepsArb, (seed, topology, steps) => {
+      fc.property(seedArb, topologyArb, withBursts(stepsArb), (seed, topology, steps) => {
         checked += checkReplay(seed, topology, steps);
       }),
       { numRuns: NUM_RUNS },
@@ -165,11 +201,14 @@ describe('rewind by replay (fast-check)', { timeout: Math.max(60_000, NUM_RUNS *
   });
 
   it('holds with broker kills, stops and restarts in a 3-broker cluster', () => {
+    const numRuns = Math.max(10, Math.round(NUM_RUNS / 2));
+    let checked = 0;
     fc.assert(
-      fc.property(seedArb, brokerStepsArb, (seed, steps) => {
-        checkReplay(seed, clusterTopology, steps);
+      fc.property(seedArb, withBursts(brokerStepsArb), (seed, steps) => {
+        checked += checkReplay(seed, clusterTopology, steps);
       }),
-      { numRuns: Math.max(10, Math.round(NUM_RUNS / 2)) },
+      { numRuns },
     );
+    expect(checked).toBeGreaterThan(numRuns * 3);
   });
 });
