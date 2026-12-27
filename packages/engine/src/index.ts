@@ -19,4 +19,11 @@ export type { CommitOffset, GroupError, ProduceError } from './model/tasks.ts';
 export type { GroupStateName, MemberRemovedReason, RebalanceReason } from './model/group.ts';
 export type { TopicPartition } from './protocols/assignors/index.ts';
 export type { ProducerStats } from './model/state.ts';
-export { createEngine, replayCommandLog, type Engine, type EngineOptions } from './engine.ts';
+export {
+  createEngine,
+  createReplay,
+  replayCommandLog,
+  type Engine,
+  type EngineOptions,
+  type Replay,
+} from './engine.ts';

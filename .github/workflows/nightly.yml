@@ -1,6 +1,6 @@
 name: Nightly
 
-# Deep property search (M4-T0): the liveness, group-safety and engine invariant properties with 1000 cases each,
+# Deep property search (M4-T0): the liveness, group-safety, engine invariant and replay properties with 1000 cases each,
 # without coverage. PR CI runs 50 to keep coverage fast; this is the search that found M4-decisions
 # L1–L3. Runs on the default branch (develop); "Run workflow" starts it by hand.
 on:
@@ -37,3 +37,7 @@ jobs:
       - run: pnpm --filter @kp/engine exec vitest run src/brokers-liveness.prop.test.ts
         env:
           KP_INVARIANT_RUNS: '300'
+      # Rewind is exact (M4b-T1): replay to recorded times and commands, with broker failures.
+      - run: pnpm --filter @kp/engine exec vitest run src/replay.prop.test.ts
+        env:
+          KP_REPLAY_RUNS: '1000'
