@@ -136,6 +136,42 @@ const RUNS = runsFromEnv('KP_LIVENESS_RUNS', 50);
 /** About 0.3 s per case without coverage, 1.2 s with; generous so slow CI runners pass too. */
 const TIMEOUT_MS = Math.max(300_000, RUNS * 2_000);
 
+/**
+ * The nightly counterexample of 2026-12-26 (run 51933014711, seed -1921870646), shrunk: five
+ * cooperative members that keep missing max.poll.interval.ms (387 records × 44 ms ≈ 17 s per
+ * batch), and the topic grows from 3 to 6 partitions. A leader that knew 6 gave c4 partitions 3
+ * and 5; c4 then led on a cached count of 3. Since the metadata fix, c4 refreshes once it is
+ * assigned a partition beyond its count (AbstractFetch#maybeNodeForPosition).
+ */
+const NIGHTLY_2026_12_26: [number, Scenario] = (() => {
+  const settings: Settings = {
+    partitionAssignmentStrategy: ['cooperative-sticky'],
+    commitMode: 'sync-before-processing',
+    enableAutoCommit: false,
+    autoCommitIntervalMs: 101,
+    maxPollRecords: 387,
+    processingTimeMs: 44,
+    maxPollIntervalMs: 5005,
+    sessionTimeoutMs: 15586,
+    heartbeatIntervalMs: 2296,
+  };
+  const command = (c: Command): Step => ({ kind: 'command', command: c });
+  return [
+    385443757,
+    {
+      s: { settings, partitions: 3, ratePerSec: 93, initial: 4, initialDelay: 0 },
+      steps: [
+        command({ type: 'AddComponent', component: consumer('c4', settings) }),
+        command({ type: 'Connect', from: 't0', to: 'c4' }),
+        { kind: 'advance', ms: 11622 },
+        { kind: 'advance', ms: 5103 },
+        { kind: 'advance', ms: 12009 },
+        command({ type: 'UpdateConfig', id: 't0', patch: { partitions: 6 } }),
+      ],
+    },
+  ];
+})();
+
 describe('consumer group liveness (fast-check)', { timeout: TIMEOUT_MS }, () => {
   it('busy members that can join within the rebalance timeout end in a Stable group, never removed', () => {
     fc.assert(
@@ -187,6 +223,30 @@ describe('consumer group liveness (fast-check)', { timeout: TIMEOUT_MS }, () => 
       }),
       { numRuns: RUNS },
     );
+  });
+
+  it('pinned: the nightly counterexample of 2026-12-26 keeps the invariants', () => {
+    const { events, networkDelayMs } = run(...NIGHTLY_2026_12_26);
+    expect(commitViolations(events, networkDelayMs)).toEqual([]);
+    expect(cooperativeCoverageViolations(events)).toEqual([]);
+    expect(eagerCoverageViolations(events)).toEqual([]);
+    // Every generation led by a member that was earlier assigned a partition at or beyond its
+    // leader's count is led on the new count (here: c4, generation 6).
+    const given = new Set<string>();
+    let checked = 0;
+    for (const e of events) {
+      if (e.type === 'PartitionsAssigned' && e.partitions.some((p) => p.partition >= 3)) {
+        given.add(e.consumerId);
+      }
+      if (e.type !== 'RebalanceCompleted' || e.leader === null) continue;
+      const leader = e.members.find((m) => m.memberId === e.leader)?.consumerId ?? '';
+      if (!given.has(leader)) continue;
+      checked += 1;
+      expect(e.leaderPartitionCounts, `gen ${String(e.generation)}`).toEqual([
+        { topic: 't0', partitions: 6 },
+      ]);
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 
   it('busy groups keep the commit and coverage invariants', () => {
