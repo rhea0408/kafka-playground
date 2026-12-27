@@ -28,6 +28,7 @@ Priority: **P0** = MVP, **P1** = next, **P2** = later
 | NFR-2.7 | App cold start < 3 s; level load < 1 s | P0 |
 | NFR-2.8 | Browser tab memory < 1 GB at the scale ceiling | P1 |
 | NFR-2.9 | Long runs: a simulated hour at 10× speed without memory growth (bounded event history, ring buffers) | P1 |
+| NFR-2.10 | Rewind: while dragging the timeline, a preview of the state appears within 100 ms; after release, the exact state is ready within 1.5 s for a 10-minute run with 3 brokers and 25 msg/s on the reference laptop. Longer rebuilds show progress and can be cancelled (M4b Q5, ADR 0007) | P1 |
 
 ## 3. Simulation Fidelity & Correctness
 

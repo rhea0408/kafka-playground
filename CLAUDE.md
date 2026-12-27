@@ -107,4 +107,4 @@ When the last task of a milestone is done, write `docs/milestones/M<n>-summary.m
 Also update "Current milestone" below.
 
 ## Current milestone
-M4 done (replication, ISR, controller elections, acks, broker failures, coordinator failover): see `docs/milestones/M4-summary.md` and `docs/milestones/M4-decisions.md`. Next: **M4b** (rewind, event timeline, scrubber, lag chart) or **M5** (fidelity harness), planning pending (summary question 1). Update this line when a milestone is done.
+**M4b** (rewind, event timeline, scrubber, lag chart): `docs/milestones/M4b-rewind-timeline.md`, decisions in `docs/milestones/M4b-decisions.md`. M4 is done (`docs/milestones/M4-summary.md`). Order: M4b → M5 → M6. Update this line when a milestone is done.
