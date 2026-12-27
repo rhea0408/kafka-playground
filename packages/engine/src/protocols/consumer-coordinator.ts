@@ -37,6 +37,7 @@
  */
 
 import type { Assignor } from '@kp/schema';
+import type { TopicPartitionCount } from '../events/index.ts';
 import type { EngineContext } from '../model/context.ts';
 import type { JoinReason, MemberMetadata } from '../model/group.ts';
 import { partitionName } from '../model/partition.ts';
@@ -478,6 +479,7 @@ function onJoinResponse(
   group.isLeader = response.leader === response.memberId;
   startHeartbeats(ctx, consumer);
   let assignment: (readonly [string, TopicPartition[]])[] | null = null;
+  let leaderPartitionCounts: TopicPartitionCount[] | null = null;
   if (group.isLeader) {
     // onLeaderElected: the leader assigns with its own metadata for every subscribed topic.
     const counts = new Map<string, number>();
@@ -490,6 +492,9 @@ function onJoinResponse(
     assignment = [...assignor(response.members as AssignorMember[], counts)].map(
       ([memberId, partitions]) => [memberId, [...partitions]] as const,
     );
+    leaderPartitionCounts = [...counts]
+      .map(([topic, partitions]) => ({ topic, partitions }))
+      .sort((a, b) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
   } else {
     group.leaderCounts = null;
   }
@@ -498,6 +503,7 @@ function onJoinResponse(
     memberId: response.memberId,
     generation: response.generation,
     assignment,
+    leaderPartitionCounts,
   });
 }
 

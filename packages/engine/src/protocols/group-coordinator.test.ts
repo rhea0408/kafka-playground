@@ -118,12 +118,19 @@ function stableGroupOfTwo(h: H): void {
     api: 'SyncGroup',
     memberId: h.idOf('c1'),
     generation: 1,
+    leaderPartitionCounts: [{ topic: 't', partitions: 2 }],
     assignment: [
       [leader, [{ topic: 't', partition: 0 }]],
       [h.idOf('c2'), [{ topic: 't', partition: 1 }]],
     ],
   });
-  h.send('c2', { api: 'SyncGroup', memberId: h.idOf('c2'), generation: 1, assignment: null });
+  h.send('c2', {
+    api: 'SyncGroup',
+    memberId: h.idOf('c2'),
+    generation: 1,
+    assignment: null,
+    leaderPartitionCounts: null,
+  });
   h.run(T);
   expect(h.group().state).toBe('Stable');
 }
@@ -228,13 +235,20 @@ describe('sync phase', () => {
     h.join('c2');
     h.run(6002);
     // c2 (a follower) syncs first and waits for the leader.
-    h.send('c2', { api: 'SyncGroup', memberId: h.idOf('c2'), generation: 1, assignment: null });
+    h.send('c2', {
+      api: 'SyncGroup',
+      memberId: h.idOf('c2'),
+      generation: 1,
+      assignment: null,
+      leaderPartitionCounts: null,
+    });
     h.run(6004);
     expect(h.last('c2', 'SyncGroup')).toBeUndefined();
     h.send('c1', {
       api: 'SyncGroup',
       memberId: h.idOf('c1'),
       generation: 1,
+      leaderPartitionCounts: [{ topic: 't', partitions: 2 }],
       assignment: [
         [h.idOf('c1'), [{ topic: 't', partition: 0 }]],
         [h.idOf('c2'), [{ topic: 't', partition: 1 }]],
@@ -259,6 +273,8 @@ describe('sync phase', () => {
           { consumerId: 'c1', partitions: [{ topic: 't', partition: 0 }] },
           { consumerId: 'c2', partitions: [{ topic: 't', partition: 1 }] },
         ],
+        // The leader's own partition counts, from its SyncGroup.
+        leaderPartitionCounts: [{ topic: 't', partitions: 2 }],
       },
     ]);
   });
@@ -267,8 +283,20 @@ describe('sync phase', () => {
     const h = harness();
     h.join('c1');
     h.run(3002);
-    h.send('c1', { api: 'SyncGroup', memberId: h.idOf('c1'), generation: 0, assignment: [] });
-    h.send('x', { api: 'SyncGroup', memberId: 'x-1', generation: 1, assignment: null });
+    h.send('c1', {
+      api: 'SyncGroup',
+      memberId: h.idOf('c1'),
+      generation: 0,
+      assignment: [],
+      leaderPartitionCounts: [],
+    });
+    h.send('x', {
+      api: 'SyncGroup',
+      memberId: 'x-1',
+      generation: 1,
+      assignment: null,
+      leaderPartitionCounts: null,
+    });
     h.run(3004);
     expect(h.last('c1', 'SyncGroup')?.response).toEqual({
       api: 'SyncGroup',
@@ -285,7 +313,13 @@ describe('sync phase', () => {
     h.join('c1', '', { rebalanceTimeoutMs: 8000 });
     h.join('c2', '', { rebalanceTimeoutMs: 8000 });
     h.run(6002);
-    h.send('c2', { api: 'SyncGroup', memberId: h.idOf('c2'), generation: 1, assignment: null });
+    h.send('c2', {
+      api: 'SyncGroup',
+      memberId: h.idOf('c2'),
+      generation: 1,
+      assignment: null,
+      leaderPartitionCounts: null,
+    });
     h.run(14_000);
     expect(h.group().state).toBe('CompletingRebalance');
     h.run(14_002); // join completed at 6001 + 8000; the error reaches c2 1 ms later
@@ -551,10 +585,17 @@ describe('edge cases', () => {
       api: 'SyncGroup',
       memberId: h.idOf('c1'),
       generation: 1,
+      leaderPartitionCounts: [{ topic: 't', partitions: 2 }],
       assignment: [[h.idOf('c2'), [{ topic: 't', partition: 1 }]]],
     });
     h.run(6004);
-    h.send('c2', { api: 'SyncGroup', memberId: h.idOf('c2'), generation: 1, assignment: null });
+    h.send('c2', {
+      api: 'SyncGroup',
+      memberId: h.idOf('c2'),
+      generation: 1,
+      assignment: null,
+      leaderPartitionCounts: null,
+    });
     h.run(6006);
     expect(h.last('c2', 'SyncGroup')?.response).toMatchObject({
       assignment: [{ topic: 't', partition: 1 }],
@@ -568,7 +609,13 @@ describe('edge cases', () => {
     h.join('c3');
     h.send('c9', { api: 'LeaveGroup', memberId: 'c9-x', reason: 'leave' });
     h.run(T + 2);
-    h.send('c1', { api: 'SyncGroup', memberId: h.idOf('c1'), generation: 1, assignment: null });
+    h.send('c1', {
+      api: 'SyncGroup',
+      memberId: h.idOf('c1'),
+      generation: 1,
+      assignment: null,
+      leaderPartitionCounts: null,
+    });
     h.run(T + 4);
     expect(h.last('c1', 'SyncGroup')?.response).toEqual({
       api: 'SyncGroup',

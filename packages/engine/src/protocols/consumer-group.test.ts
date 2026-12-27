@@ -368,6 +368,11 @@ describe('subscriptions and metadata', () => {
     expect(ofType(events, 'RebalanceStarted').at(-1)).toMatchObject({ reason: 'metadata-change' });
     const owners = [...ownership(events).values()].flatMap((s) => [...s]).sort();
     expect(owners).toEqual([0, 1, 2, 3]);
+    // RebalanceCompleted says what the leader knew: 3 partitions before its refresh, then 4.
+    expect(ofType(events, 'RebalanceCompleted').map((e) => e.leaderPartitionCounts)).toEqual([
+      [{ topic: 'orders', partitions: 3 }],
+      [{ topic: 'orders', partitions: 4 }],
+    ]);
   });
 
   it('a member assigned a partition its metadata lacks requests a refresh (AbstractFetch#maybeNodeForPosition)', () => {

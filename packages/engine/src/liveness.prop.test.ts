@@ -16,7 +16,11 @@ import type { Command } from './commands/index.ts';
 import type { EngineEvent } from './events/index.ts';
 import { rebalanceProtocol } from './protocols/assignors/index.ts';
 import type { Step } from './testing/arbitraries.ts';
-import { commitViolations, cooperativeCoverageViolations } from './testing/group-checks.ts';
+import {
+  commitViolations,
+  cooperativeCoverageViolations,
+  eagerCoverageViolations,
+} from './testing/group-checks.ts';
 import { runScenario } from './testing/run.ts';
 import { runsFromEnv } from './testing/runs.ts';
 
@@ -185,7 +189,7 @@ describe('consumer group liveness (fast-check)', { timeout: TIMEOUT_MS }, () => 
     );
   });
 
-  it('busy groups keep the commit and cooperative-coverage invariants', () => {
+  it('busy groups keep the commit and coverage invariants', () => {
     // The general arbitraries rarely make a rebalance overlap processing; these runs do, so the
     // windows D3 allows (commits before onJoinComplete) and cooperative moves happen often.
     fc.assert(
@@ -193,6 +197,7 @@ describe('consumer group liveness (fast-check)', { timeout: TIMEOUT_MS }, () => 
         const { events, networkDelayMs } = run(seed, scenario);
         expect(commitViolations(events, networkDelayMs)).toEqual([]);
         expect(cooperativeCoverageViolations(events)).toEqual([]);
+        expect(eagerCoverageViolations(events)).toEqual([]);
       }),
       { numRuns: RUNS },
     );

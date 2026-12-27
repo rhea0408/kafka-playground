@@ -122,12 +122,49 @@ export function commitViolations(events: readonly EngineEvent[], networkDelayMs:
 }
 
 /**
+ * Every partition the leader knew about, 0 to count − 1 for each topic in the generation's
+ * `leaderPartitionCounts`, that `covered` doesn't accept. The leader assigns from its own cached
+ * metadata (AbstractPartitionAssignor#assign), so a partition at or beyond its count can't have
+ * an owner: those are never reported, whether some member holds or is assigned them or not
+ * (Kafka's sticky assignors keep such owned partitions; the engine drops them, see
+ * simplifications "Owned partitions beyond the leader's metadata"). M4-decisions D6, corrected after the nightly of 2026-12-26.
+ */
+function uncovered(
+  e: Extract<EngineEvent, { type: 'RebalanceCompleted' }>,
+  covered: (key: string) => boolean,
+  why: string,
+): string[] {
+  const out: string[] = [];
+  for (const { topic, partitions } of e.leaderPartitionCounts) {
+    for (let p = 0; p < partitions; p++) {
+      const key = tp({ topic, partition: p });
+      if (!covered(key)) out.push(`t=${String(e.t)} gen ${String(e.generation)}: ${key} ${why}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Eager assignments: every member gave up everything before rejoining, so every partition the
+ * leader knew about has an owner. (Two owners are caught by the "at most one member" invariant.)
+ */
+export function eagerCoverageViolations(events: readonly EngineEvent[]): string[] {
+  const out: string[] = [];
+  for (const e of events) {
+    if (e.type !== 'RebalanceCompleted' || e.members.length === 0) continue;
+    if (e.protocol === 'cooperative-sticky') continue;
+    const owned = new Set(e.members.flatMap((m) => m.partitions.map(tp)));
+    out.push(...uncovered(e, (key) => owned.has(key), 'has no owner'));
+  }
+  return out;
+}
+
+/**
  * Cooperative assignments (review F-4): a partition the assignor leaves without an owner must be
  * pending revocation, i.e. still held by a member of that generation (CooperativeStickyAssignor
  * takes a partition that changes owner away from both members for one round, KIP-429). So once
- * no member holds a partition it was not assigned, every partition has an owner. Partitions are
- * checked from 0 up to the highest one the generation assigns or its members hold, because the
- * leader may not know the newest partitions yet (as in the eager check).
+ * no member holds a partition it was not assigned, every partition the leader knew about has an
+ * owner.
  */
 export function cooperativeCoverageViolations(events: readonly EngineEvent[]): string[] {
   const held = new Held();
@@ -137,24 +174,13 @@ export function cooperativeCoverageViolations(events: readonly EngineEvent[]): s
     if (e.type !== 'RebalanceCompleted' || e.protocol !== 'cooperative-sticky') continue;
     const owned = new Set(e.members.flatMap((m) => m.partitions.map(tp)));
     const pending = new Set(e.members.flatMap((m) => [...held.of(m.consumerId)]));
-    const highest = new Map<string, number>();
-    const note = (key: string) => {
-      const dash = key.lastIndexOf('-');
-      const topic = key.slice(0, dash);
-      highest.set(topic, Math.max(highest.get(topic) ?? -1, Number(key.slice(dash + 1))));
-    };
-    for (const key of owned) note(key);
-    for (const key of pending) note(key);
-    for (const [topic, top] of highest) {
-      for (let p = 0; p <= top; p++) {
-        const key = `${topic}-${String(p)}`;
-        if (!owned.has(key) && !pending.has(key)) {
-          out.push(
-            `t=${String(e.t)} gen ${String(e.generation)}: ${key} has no owner and no one holds it`,
-          );
-        }
-      }
-    }
+    out.push(
+      ...uncovered(
+        e,
+        (key) => owned.has(key) || pending.has(key),
+        'has no owner and no one holds it',
+      ),
+    );
   }
   return out;
 }
