@@ -68,6 +68,7 @@ const api: SimApi = {
   eventLogHash: () => host.eventLogHash(),
   eventHistory: () => host.eventHistory(),
   rewindTo: (target) => host.rewindTo(target),
+  preview: (t) => host.preview(t),
   backToLive: () => {
     host.backToLive();
   },

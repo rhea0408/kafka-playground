@@ -16,6 +16,7 @@ import {
   type SnapshotDiff,
 } from '@kp/engine';
 import type { TopologyInput } from '@kp/schema';
+import type { LagSample } from './run-recorder.ts';
 
 /** Sim speed limits (architecture §4.1: 0.25×–10×). */
 export const MIN_SPEED = 0.25;
@@ -73,6 +74,11 @@ interface FrameBase {
    * mode; a full frame starts over.
    */
   readonly events: readonly EngineEvent[];
+  /**
+   * Lag samples of the live run recorded since the previous frame (M4b-T3), for the lag chart.
+   * Only the live run records them; a full frame sends the whole series in `lagHistory`.
+   */
+  readonly lag: readonly LagSample[];
 }
 
 /**
@@ -93,6 +99,8 @@ export interface FullFrame extends FrameBase {
   readonly reason: FullFrameReason;
   readonly snapshot: EngineSnapshot;
   readonly history: readonly EngineEvent[];
+  /** Every lag sample of the live run kept so far (after a branch: only up to the branch). */
+  readonly lagHistory: readonly LagSample[];
 }
 
 /** Changes since the previous frame: `applyDiff(previousSnapshot, diff)`. */
@@ -175,6 +183,14 @@ export interface SimApi {
    * refused; reaching the live end returns to live, paused.
    */
   rewindTo: (target: RewindTarget) => Promise<HostResult>;
+  /**
+   * While dragging the scrubber (M4b-T3): shows at once the newest keyframe at or before `t`
+   * (`reason: 'preview'`, `mode: 'past'`). It can be up to one keyframe interval old; call
+   * `rewindTo` on release for the exact state. Cancels a running rebuild. A time at or after the
+   * live end goes back to live. Read-only like the past: play, step and dispatch wait for
+   * `rewindTo`.
+   */
+  preview: (t: SimTime) => HostResult;
   /** Leaves the past (or cancels a rebuild): the live run, paused, unchanged. */
   backToLive: () => void;
   /**

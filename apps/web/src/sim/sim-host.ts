@@ -29,6 +29,7 @@ import {
   type EngineOptions,
   type EngineSnapshot,
   type Replay,
+  type SimTime,
 } from '@kp/engine';
 import {
   EVENT_HISTORY_SIZE,
@@ -47,6 +48,7 @@ import {
   type StepResult,
 } from './protocol.ts';
 import { RingBuffer } from './ring-buffer.ts';
+import { RunRecorder, type Keyframe, type RunRecorderOptions } from './run-recorder.ts';
 
 /** Minimum wall time between two run-loop frames: ~30 frames per second (architecture §4.1). */
 export const FRAME_INTERVAL_MS = 33;
@@ -67,6 +69,7 @@ const FIRST_CHUNK_SIM_MS = 500;
 
 export const PAST_DISPATCH_REASON =
   'You are viewing the past. Go back to live, or continue from here, to change the run.';
+const PREVIEW_REASON = 'Release the scrubber first: the preview is approximate.';
 const REBUILDING_REASON = 'The past is being rebuilt. Wait for it, or go back to live.';
 const CANCELLED_REASON = 'Cancelled by a newer request.';
 
@@ -84,6 +87,8 @@ export interface SimHostOptions {
   readonly maxTickDeltaMs?: number;
   readonly historySize?: number;
   readonly rebuildSliceMs?: number;
+  /** Keyframe and lag-sample intervals and limits (tests use small ones). */
+  readonly recorder?: RunRecorderOptions;
 }
 
 /** The past: a replay of the recorded run and its own event history. */
@@ -119,8 +124,12 @@ export class SimHost implements SimApi {
   /** The live run's recent events. */
   #history: RingBuffer<EngineEvent>;
 
+  /** Keyframes and lag samples of the live run (M4b-T3). */
+  readonly #recorder: RunRecorder;
   /** The past being shown, or null while live. */
   #view: View | null = null;
+  /** A keyframe shown while dragging; replaces what the view shows until `rewindTo` settles. */
+  #preview: Keyframe | null = null;
   #rebuild: Rebuild | null = null;
   /** Increases with every rebuild and every request that cancels one. */
   #rebuildToken = 0;
@@ -155,6 +164,7 @@ export class SimHost implements SimApi {
     this.#historySize = options.historySize ?? EVENT_HISTORY_SIZE;
     this.#sliceMs = options.rebuildSliceMs ?? REBUILD_SLICE_MS;
     this.#history = new RingBuffer(this.#historySize);
+    this.#recorder = new RunRecorder(options.recorder);
   }
 
   init(options: InitOptions): HostResult {
@@ -180,7 +190,7 @@ export class SimHost implements SimApi {
   dispatch(command: Command): DispatchResult {
     const engine = this.#requireEngine();
     if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
-    if (this.#view !== null) return { ok: false, reason: PAST_DISPATCH_REASON };
+    if (this.#inPast()) return { ok: false, reason: PAST_DISPATCH_REASON };
     const result = engine.dispatch(command);
     // While playing, the next run-loop frame carries the change. While paused there is no next
     // frame, so send one now: the user must see the topology change.
@@ -190,7 +200,7 @@ export class SimHost implements SimApi {
 
   play(): void {
     this.#requireEngine();
-    if (this.#playing || this.#rebuild !== null) return;
+    if (this.#playing || this.#rebuild !== null || this.#preview !== null) return;
     this.#playing = true;
     this.#lastWall = this.#now();
     this.#flush(true);
@@ -206,7 +216,9 @@ export class SimHost implements SimApi {
 
   step(): StepResult {
     const live = this.#requireEngine();
-    if (this.#rebuild !== null) return { stepped: false, t: this.#shownTime() };
+    if (this.#rebuild !== null || this.#preview !== null) {
+      return { stepped: false, t: this.#shownTime() };
+    }
     const wasPast = this.#view !== null;
     this.#stop();
     const view = this.#view;
@@ -232,12 +244,13 @@ export class SimHost implements SimApi {
       return { ok: false, reason: `stepBy needs a whole number of ms ≥ 1, got ${String(ms)}` };
     }
     if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    if (this.#preview !== null) return { ok: false, reason: PREVIEW_REASON };
     const wasPast = this.#view !== null;
     this.#stop();
     const view = this.#view;
     if (wasPast && view === null) return { ok: true }; // the watch reached the live end
     if (view === null) {
-      live.runUntil(live.now() + ms);
+      this.#runLive(live.now() + ms);
     } else {
       const target = view.replay.engine.now() + ms;
       if (target >= live.now()) {
@@ -271,8 +284,9 @@ export class SimHost implements SimApi {
       // Deliver what is pending to the existing subscribers first, so the new one's history
       // holds only delivered events and the next frame repeats none of them.
       this.#flush(false);
-      this.#lastSent ??= this.#rebuild?.shown ?? this.#shown().getSnapshot();
-      onFrame(this.#fullFrame('subscribe', this.#lastSent, this.#shownHistory().toArray()));
+      this.#lastSent ??=
+        this.#rebuild?.shown ?? this.#preview?.snapshot ?? this.#shown().getSnapshot();
+      onFrame(this.#fullFrame('subscribe', this.#lastSent, this.#shownEvents()));
     }
     this.#subscribers.set(token, onFrame);
     return token;
@@ -289,7 +303,7 @@ export class SimHost implements SimApi {
       playing: this.#playing,
       speed: this.#speed,
       t: this.#engine === null ? 0 : this.#shownTime(),
-      mode: this.#view === null ? 'live' : 'past',
+      mode: this.#inPast() ? 'past' : 'live',
       liveT: this.#engine?.now() ?? 0,
       rebuilding: this.#rebuild !== null,
     };
@@ -322,7 +336,28 @@ export class SimHost implements SimApi {
   }
 
   eventHistory(): readonly EngineEvent[] {
-    return this.#shownHistory().toArray();
+    return this.#shownEvents();
+  }
+
+  preview(t: SimTime): HostResult {
+    const live = this.#requireEngine();
+    if (!Number.isInteger(t) || t < 0) {
+      return { ok: false, reason: `preview needs a whole sim time ≥ 0, got ${String(t)}` };
+    }
+    if (t >= live.now()) {
+      this.backToLive();
+      return { ok: true };
+    }
+    const keyframe = this.#recorder.keyframeAt(t);
+    if (keyframe === undefined) return { ok: false, reason: 'Nothing recorded yet.' };
+    this.#cancelRebuild();
+    this.#stop();
+    this.#flush(false); // deliver what was shown before the jump
+    this.#preview = keyframe;
+    this.#carry = 0;
+    this.#pending = [];
+    this.#sendFull('preview');
+    return { ok: true };
   }
 
   async rewindTo(target: RewindTarget): Promise<HostResult> {
@@ -355,7 +390,11 @@ export class SimHost implements SimApi {
     this.#stop();
     // Deliver the events of what was shown (the live run, or a watched past) before the rebuild.
     this.#flush(false);
-    const shown = this.#rebuild?.shown ?? this.#lastSent ?? this.#shown().getSnapshot();
+    const shown =
+      this.#rebuild?.shown ??
+      this.#lastSent ??
+      this.#preview?.snapshot ??
+      this.#shown().getSnapshot();
     const token = ++this.#rebuildToken;
     const rebuild: Rebuild = { token, progress: 0, shown };
     this.#rebuild = rebuild;
@@ -406,6 +445,7 @@ export class SimHost implements SimApi {
       throw error;
     }
     this.#rebuild = null;
+    this.#preview = null;
     if (current !== null && current !== view) current.unlisten();
     this.#view = view;
     this.#carry = 0;
@@ -419,13 +459,14 @@ export class SimHost implements SimApi {
     const wasRebuilding = this.#rebuild !== null;
     this.#cancelRebuild();
     this.#stop(); // may itself reach the live end and return to live
-    if (this.#view === null && !wasRebuilding) return;
+    if (this.#view === null && this.#preview === null && !wasRebuilding) return;
     this.#enterLive('live');
   }
 
   continueFromHere(): HostResult {
     this.#requireEngine();
     if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    if (this.#preview !== null) return { ok: false, reason: PREVIEW_REASON };
     this.#stop(); // a watch may reach the live end here, which leaves the past
     const view = this.#view;
     if (view === null) return { ok: false, reason: 'Not viewing the past.' };
@@ -436,6 +477,10 @@ export class SimHost implements SimApi {
     this.#view = null;
     this.#engine = view.replay.engine;
     this.#history = view.history;
+    // The recorded future is gone: its keyframes and lag samples too. A sample at exactly this
+    // time is dropped as well (the branch may apply other commands in this millisecond) and is
+    // recorded again when the branch runs through it.
+    this.#recorder.truncateAfter(view.replay.engine.now() - 1);
     this.#listenLive(view.replay.engine);
     this.#carry = 0;
     this.#pending = [];
@@ -459,9 +504,36 @@ export class SimHost implements SimApi {
     return this.#view?.history ?? this.#history;
   }
 
+  /** The event list for what is shown: a preview shows the live events up to its time. */
+  #shownEvents(): EngineEvent[] {
+    const preview = this.#preview;
+    if (preview === null) return this.#shownHistory().toArray();
+    return this.#history.toArray().filter((e) => e.t <= preview.t);
+  }
+
+  #inPast(): boolean {
+    return this.#view !== null || this.#preview !== null;
+  }
+
+  /**
+   * Runs the live engine to `target`, stopping at every recorder boundary on the way (M4b-T3).
+   * Splitting runUntil doesn't change the run, and it makes the samples the same at any speed.
+   */
+  #runLive(target: SimTime): void {
+    const live = this.#requireEngine();
+    const recorder = this.#recorder;
+    for (let b = recorder.nextBoundary(live.now()); b <= target;) {
+      live.runUntil(b);
+      recorder.record(b, () => live.getSnapshot());
+      b = recorder.nextBoundary(b);
+    }
+    live.runUntil(target);
+  }
+
   /** Sim time of what subscribers see (a rebuild may have moved the view engine on already). */
   #shownTime(): number {
     if (this.#rebuild !== null) return this.#rebuild.shown.t;
+    if (this.#preview !== null) return this.#preview.t;
     return this.#shown().now();
   }
 
@@ -504,6 +576,7 @@ export class SimHost implements SimApi {
     this.#cancelTick = null;
     this.#view?.unlisten();
     this.#view = null;
+    this.#preview = null;
     this.#carry = 0;
     this.#pending = [];
     this.#sendFull(reason);
@@ -515,6 +588,8 @@ export class SimHost implements SimApi {
     this.#stop();
     this.#view?.unlisten();
     this.#view = null;
+    this.#preview = null;
+    this.#recorder.clear();
     this.#carry = 0;
     this.#unlisten?.();
     this.#engine = engine;
@@ -555,7 +630,7 @@ export class SimHost implements SimApi {
     if (whole <= 0) return true;
     const view = this.#view;
     if (view === null) {
-      live.runUntil(live.now() + whole);
+      this.#runLive(live.now() + whole);
       return true;
     }
     const target = view.replay.engine.now() + whole;
@@ -582,12 +657,14 @@ export class SimHost implements SimApi {
   #flush(force: boolean): void {
     if (this.#subscribers.size === 0) {
       this.#pending = [];
+      this.#recorder.takeNewLagSamples(); // a new subscriber gets the whole series anyway
       return;
     }
     const prev = this.#lastSent;
     if (prev === null) throw new Error('SimHost: subscribers without a base snapshot');
-    if (this.#rebuild !== null) {
-      // The view engine may be half-way through a rebuild: send no state, only progress.
+    if (this.#rebuild !== null || this.#preview !== null) {
+      // A rebuild's view engine may be half-moved, and a preview is a fixed keyframe: send no
+      // state, only an acknowledgement.
       if (force) this.#sendProgress();
       return;
     }
@@ -612,9 +689,9 @@ export class SimHost implements SimApi {
       this.#lastSent = null;
       return;
     }
-    const snapshot = this.#shown().getSnapshot();
+    const snapshot = this.#preview?.snapshot ?? this.#shown().getSnapshot();
     this.#lastSent = snapshot;
-    this.#send(this.#fullFrame(reason, snapshot, this.#shownHistory().toArray()));
+    this.#send(this.#fullFrame(reason, snapshot, this.#shownEvents()));
   }
 
   #fullFrame(
@@ -622,7 +699,17 @@ export class SimHost implements SimApi {
     snapshot: EngineSnapshot,
     history: readonly EngineEvent[],
   ): FullFrame {
-    return { kind: 'full', reason, ...this.#frameBase(snapshot.t), snapshot, history };
+    const base = this.#frameBase(snapshot.t);
+    // The full series replaces what the subscriber had; the new samples are in it already.
+    return {
+      kind: 'full',
+      reason,
+      ...base,
+      lag: [],
+      snapshot,
+      history,
+      lagHistory: [...this.#recorder.lagSamples],
+    };
   }
 
   /** Common frame fields; takes the pending events, so each one is sent exactly once. */
@@ -635,10 +722,11 @@ export class SimHost implements SimApi {
       t,
       playing: this.#playing,
       speed: this.#speed,
-      mode: this.#view === null ? 'live' : 'past',
+      mode: this.#inPast() ? 'past' : 'live',
       liveT: this.#engine?.now() ?? 0,
       rebuild: rebuild === null ? null : { progress: rebuild.progress },
       events,
+      lag: this.#recorder.takeNewLagSamples(),
     };
   }
 

@@ -5,6 +5,7 @@ import type { DiffFrame, FullFrame, SimFrame } from '../sim/protocol.ts';
 import { SimHost } from '../sim/sim-host.ts';
 import {
   appendBounded,
+  appendLag,
   applySimFrame,
   EVENT_LIST_SIZE,
   onSimFrame,
@@ -185,5 +186,16 @@ describe('onSimFrame', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('appendLag', () => {
+  const sample = (t: number) => ({ t, groups: [] });
+  it('appends, and over the limit keeps every second sample plus the newest', () => {
+    let lag = appendLag([], [sample(0), sample(500)], 6);
+    expect(lag.map((s) => s.t)).toEqual([0, 500]);
+    expect(appendLag(lag, [])).toBe(lag);
+    lag = appendLag(lag, [1000, 1500, 2000, 2500].map(sample), 6);
+    expect(lag.map((s) => s.t)).toEqual([0, 1000, 2000, 2500]);
   });
 });

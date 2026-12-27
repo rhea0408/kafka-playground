@@ -52,11 +52,12 @@ function show(snapshot: EngineSnapshot, prev?: EngineSnapshot): void {
     liveT: snapshot.t,
     rebuild: null,
     events: [],
+    lag: [],
   };
   act(() => {
     applySimFrame(
       prev === undefined
-        ? { ...base, kind: 'full', reason: 'init', snapshot, history: [] }
+        ? { ...base, kind: 'full', reason: 'init', snapshot, history: [], lagHistory: [] }
         : { ...base, kind: 'diff', diff: diffSnapshot(prev, snapshot) },
     );
   });
