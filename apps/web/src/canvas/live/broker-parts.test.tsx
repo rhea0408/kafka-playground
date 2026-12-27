@@ -21,8 +21,12 @@ function show(snapshot: EngineSnapshot): void {
       t: snapshot.t,
       playing: true,
       speed: 1,
+      mode: 'live',
+      liveT: snapshot.t,
+      rebuild: null,
       events: [],
       kind: 'full',
+      reason: 'init',
       snapshot,
       history: [],
     });

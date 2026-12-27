@@ -43,11 +43,20 @@ let frame = 0;
 /** Sends `snapshot` the way the host does: a full frame first, diffs after that. */
 function show(snapshot: EngineSnapshot, prev?: EngineSnapshot): void {
   frame += 1;
-  const base = { frame, t: snapshot.t, playing: true, speed: 1, events: [] };
+  const base = {
+    frame,
+    t: snapshot.t,
+    playing: true,
+    speed: 1,
+    mode: 'live' as const,
+    liveT: snapshot.t,
+    rebuild: null,
+    events: [],
+  };
   act(() => {
     applySimFrame(
       prev === undefined
-        ? { ...base, kind: 'full', snapshot, history: [] }
+        ? { ...base, kind: 'full', reason: 'init', snapshot, history: [] }
         : { ...base, kind: 'diff', diff: diffSnapshot(prev, snapshot) },
     );
   });

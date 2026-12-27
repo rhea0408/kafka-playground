@@ -44,24 +44,53 @@ export interface InitOptions {
   readonly networkDelayMs?: number;
 }
 
+/**
+ * What the frame shows (M4b, architecture §4.7): the live run, or the past (a rebuilt moment of the
+ * recorded run, or a keyframe preview while dragging). The past is read-only.
+ */
+export type SimMode = 'live' | 'past';
+
+/** A rebuild of the past in progress (M4b-T2): sent only when it takes more than one slice. */
+export interface RebuildProgress {
+  /** 0 to 1: sim time rebuilt so far over the target time. */
+  readonly progress: number;
+}
+
 interface FrameBase {
   /** Host-wide frame counter: increases with every frame sent, never reset. */
   readonly frame: number;
-  /** Sim time when the frame was built. */
+  /** Sim time of the snapshot the frame brings the subscriber to. */
   readonly t: SimTime;
   readonly playing: boolean;
   readonly speed: number;
-  /** Every event emitted since the previous frame, in order. Never dropped or repeated. */
+  readonly mode: SimMode;
+  /** Sim time at the live end of the run. Equal to `t` while live. */
+  readonly liveT: SimTime;
+  /** A rebuild of the past in progress, else null. */
+  readonly rebuild: RebuildProgress | null;
+  /**
+   * Every event emitted since the previous frame, in order. Never dropped or repeated within a
+   * mode; a full frame starts over.
+   */
   readonly events: readonly EngineEvent[];
 }
 
 /**
- * A full snapshot: sent after `init` / `reset`, and as the first frame of a new subscriber.
- * `history` holds the recent, already-delivered events from the host's ring buffer, for the event
- * list only (don't animate them). It is empty after `init` / `reset`.
+ * Why a full frame was sent: `init` (init or reset), `subscribe` (a new subscriber), `preview` (a
+ * keyframe while dragging), `past` (a rebuilt moment), `live` (back to live, by request or at the
+ * end of the recorded run), `branch` (continue from here).
+ */
+export type FullFrameReason = 'init' | 'subscribe' | 'preview' | 'past' | 'live' | 'branch';
+
+/**
+ * A full snapshot: sent after `init` / `reset`, as the first frame of a new subscriber, and when
+ * the mode or the viewed moment jumps (M4b). `history` holds the recent, already-delivered events
+ * up to that moment (the past's own when in the past), for the event list only (don't animate
+ * them). It is empty after `init` / `reset`.
  */
 export interface FullFrame extends FrameBase {
   readonly kind: 'full';
+  readonly reason: FullFrameReason;
   readonly snapshot: EngineSnapshot;
   readonly history: readonly EngineEvent[];
 }
@@ -87,8 +116,20 @@ export interface HostStatus {
   readonly initialised: boolean;
   readonly playing: boolean;
   readonly speed: number;
+  /** Sim time of what is shown: the viewed moment in the past. */
   readonly t: SimTime;
+  readonly mode: SimMode;
+  /** Sim time at the live end of the run. */
+  readonly liveT: SimTime;
+  readonly rebuilding: boolean;
 }
+
+/**
+ * Where to rewind to (M4b-T2): a sim time (every task and command at or before it applied), or
+ * just before a logged command, by its index in `commandLog()` ("just before the kill": a kill
+ * and other work can share one millisecond).
+ */
+export type RewindTarget = { readonly t: SimTime } | { readonly beforeCommand: number };
 
 /** Result of `step()`: whether a task was processed, and the sim time after it. */
 export interface StepResult {
@@ -123,6 +164,23 @@ export interface SimApi {
    * the command log. Slow for long runs; meant for tests and diagnostics.
    */
   eventLogHash: () => string;
-  /** The ring buffer's events, oldest first. */
+  /** The ring buffer's events, oldest first (the past's own while in the past). */
   eventHistory: () => readonly EngineEvent[];
+  /**
+   * Enters the past at `target` (M4b, architecture §4.7): pauses the live run, rebuilds that moment
+   * by replaying the command log in slices that don't block the worker, then sends a full frame
+   * (`reason: 'past'`). A target at or after the live end goes back to live. A newer `rewindTo`,
+   * `backToLive`, `reset` or `init` cancels it: it then resolves `{ ok: false }`. In the past,
+   * `play` / `step` / `stepBy` watch the recorded run (commands included) and `dispatch` is
+   * refused; reaching the live end returns to live, paused.
+   */
+  rewindTo: (target: RewindTarget) => Promise<HostResult>;
+  /** Leaves the past (or cancels a rebuild): the live run, paused, unchanged. */
+  backToLive: () => void;
+  /**
+   * Makes the viewed moment the new live run and drops the recorded run after it (Q1, Q3). The
+   * command log then holds only the commands before that moment. Refused outside the past or
+   * while a rebuild runs.
+   */
+  continueFromHere: () => HostResult;
 }

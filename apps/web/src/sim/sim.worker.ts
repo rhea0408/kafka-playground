@@ -19,6 +19,10 @@ const host = new SimHost({
       clearTimeout(id);
     };
   },
+  // A rebuild of the past yields between slices so new calls (a newer drag, Back to live) get in.
+  scheduleSlice: (run) => {
+    setTimeout(run, 0);
+  },
 });
 
 /** Frame callbacks are Comlink proxies to the main thread; release them on unsubscribe. */
@@ -63,6 +67,11 @@ const api: SimApi = {
   commandLog: () => host.commandLog(),
   eventLogHash: () => host.eventLogHash(),
   eventHistory: () => host.eventHistory(),
+  rewindTo: (target) => host.rewindTo(target),
+  backToLive: () => {
+    host.backToLive();
+  },
+  continueFromHere: () => host.continueFromHere(),
 };
 
 expose(api);
