@@ -8,6 +8,7 @@ import {
 import type { TopologyInput } from '@kp/schema';
 import { describe, expect, it } from 'vitest';
 import { applyFrame, SNAPSHOT_RECORDS_PER_PARTITION, type SimFrame } from './protocol.ts';
+import { fakeWorld } from '../test/fake-world.ts';
 import { MAX_TICK_DELTA_MS, SimHost, type SimHostOptions } from './sim-host.ts';
 
 const topology: TopologyInput = {
@@ -29,40 +30,6 @@ const topology: TopologyInput = {
 };
 
 const SEED = 7;
-
-/** A fake wall clock and tick scheduler: `advance` moves time and fires due ticks in order. */
-function fakeWorld(tickMs = 16) {
-  let wall = 0;
-  let pending: (() => void) | null = null;
-  let dueAt = 0;
-  const options: SimHostOptions = {
-    now: () => wall,
-    scheduleTick: (tick) => {
-      if (pending !== null) throw new Error('two ticks scheduled at once');
-      pending = tick;
-      dueAt = wall + tickMs;
-      return () => {
-        if (pending === tick) pending = null;
-      };
-    },
-  };
-  return {
-    options,
-    now: () => wall,
-    hasTick: () => pending !== null,
-    /** Moves the wall clock by `ms`, running every tick that falls due on the way. */
-    advance(ms: number): void {
-      const end = wall + ms;
-      while (pending !== null && dueAt <= end) {
-        wall = dueAt;
-        const tick = pending;
-        pending = null;
-        tick();
-      }
-      wall = end;
-    },
-  };
-}
 
 function setup(tickMs = 16, extra: Partial<SimHostOptions> = {}) {
   const world = fakeWorld(tickMs);

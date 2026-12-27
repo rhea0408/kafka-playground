@@ -9,7 +9,13 @@
 
 import type { EngineEvent, EngineSnapshot, SimTime } from '@kp/engine';
 import { create } from 'zustand';
-import { applyFrame, EVENT_HISTORY_SIZE, type SimFrame } from '../sim/protocol.ts';
+import {
+  applyFrame,
+  EVENT_HISTORY_SIZE,
+  type RebuildProgress,
+  type SimFrame,
+  type SimMode,
+} from '../sim/protocol.ts';
 
 /** Same size as the host's ring buffer, so a late subscriber's history fills the list exactly. */
 export const EVENT_LIST_SIZE = EVENT_HISTORY_SIZE;
@@ -24,6 +30,12 @@ export interface SimState {
   readonly speed: number;
   /** Number of the last frame applied (0 before the first). */
   readonly frame: number;
+  /** Live run or the past (M4b); the past is read-only. */
+  readonly mode: SimMode;
+  /** Sim time at the live end of the run. */
+  readonly liveT: SimTime;
+  /** A rebuild of the past in progress, else null. */
+  readonly rebuild: RebuildProgress | null;
 }
 
 export const INITIAL_SIM_STATE: SimState = {
@@ -33,6 +45,9 @@ export const INITIAL_SIM_STATE: SimState = {
   playing: false,
   speed: 1,
   frame: 0,
+  mode: 'live',
+  liveT: 0,
+  rebuild: null,
 };
 
 export const useSimStore = create<SimState>()(() => INITIAL_SIM_STATE);
@@ -68,6 +83,9 @@ export function applySimFrame(frame: SimFrame, limit: number = EVENT_LIST_SIZE):
     playing: frame.playing,
     speed: frame.speed,
     frame: frame.frame,
+    mode: frame.mode,
+    liveT: frame.liveT,
+    rebuild: frame.rebuild,
   });
   for (const listener of [...frameListeners]) {
     try {

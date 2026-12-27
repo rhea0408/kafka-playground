@@ -7,11 +7,17 @@
  * Speed, pause and step live here and never reach the engine: they change how fast sim time is
  * driven, not what happens in it, so they are not commands and are not in the command log
  * (commands/index.ts). The engine only ever sees `runUntil(t)` / `step()` and real commands.
+ *
+ * Rewind (M4b, architecture §4.7, ADR 0007): the host holds up to two engines. The **live** engine
+ * is the real run; it is paused and untouched while the player looks at the past. The **view**
+ * engine is rebuilt by replaying the live command log (`createReplay`) and exists only in the
+ * past. `continueFromHere` promotes it to live, which drops the rest of the recorded run.
  */
 
 import {
   createEngine,
   createEventHasher,
+  createReplay,
   diffSnapshot,
   isEmptyDiff,
   replayCommandLog,
@@ -20,7 +26,9 @@ import {
   type DispatchResult,
   type Engine,
   type EngineEvent,
+  type EngineOptions,
   type EngineSnapshot,
+  type Replay,
 } from '@kp/engine';
 import {
   EVENT_HISTORY_SIZE,
@@ -30,9 +38,11 @@ import {
   type DiffFrame,
   type FrameListener,
   type FullFrame,
+  type FullFrameReason,
   type HostResult,
   type HostStatus,
   type InitOptions,
+  type RewindTarget,
   type SimApi,
   type StepResult,
 } from './protocol.ts';
@@ -49,29 +59,72 @@ export const FRAME_INTERVAL_MS = 33;
  */
 export const MAX_TICK_DELTA_MS = 250;
 
+/** Most wall time one slice of a rebuild may take before it yields (M4b-T2, NFR-2.10). */
+export const REBUILD_SLICE_MS = 50;
+
+/** Sim time replayed in the first chunk of a rebuild; later chunks adapt to the measured cost. */
+const FIRST_CHUNK_SIM_MS = 500;
+
+export const PAST_DISPATCH_REASON =
+  'You are viewing the past. Go back to live, or continue from here, to change the run.';
+const REBUILDING_REASON = 'The past is being rebuilt. Wait for it, or go back to live.';
+const CANCELLED_REASON = 'Cancelled by a newer request.';
+
 export interface SimHostOptions {
   /** Wall clock in ms (`performance.now` in the worker). Fractions are fine. */
   readonly now: () => number;
   /** Calls `tick` once, soon (`setTimeout(tick, 16)` in the worker). Returns a cancel function. */
   readonly scheduleTick: (tick: () => void) => () => void;
+  /**
+   * Calls `run` once, as soon as other messages had a chance to run (`setTimeout(run, 0)` in the
+   * worker): how a rebuild yields between slices. Defaults to `scheduleTick`.
+   */
+  readonly scheduleSlice?: (run: () => void) => void;
   readonly frameIntervalMs?: number;
   readonly maxTickDeltaMs?: number;
   readonly historySize?: number;
+  readonly rebuildSliceMs?: number;
+}
+
+/** The past: a replay of the recorded run and its own event history. */
+interface View {
+  readonly replay: Replay;
+  readonly history: RingBuffer<EngineEvent>;
+  /** The live command log when the replay was built (the recorded run). */
+  readonly log: readonly CommandLogEntry[];
+  readonly unlisten: () => void;
+}
+
+/** A rebuild in progress. */
+interface Rebuild {
+  readonly token: number;
+  progress: number;
 }
 
 export class SimHost implements SimApi {
   readonly #now: () => number;
   readonly #scheduleTick: (tick: () => void) => () => void;
+  readonly #scheduleSlice: (run: () => void) => void;
   readonly #frameIntervalMs: number;
   readonly #maxTickDeltaMs: number;
+  readonly #historySize: number;
+  readonly #sliceMs: number;
 
+  /** The live engine. */
   #engine: Engine | null = null;
   #initial: InitOptions | null = null;
   #unlisten: (() => void) | null = null;
+  /** The live run's recent events. */
+  #history: RingBuffer<EngineEvent>;
 
-  /** Events since the last frame. Bounded by one tick's work (MAX_TICK_DELTA_MS × speed). */
+  /** The past being shown, or null while live. */
+  #view: View | null = null;
+  #rebuild: Rebuild | null = null;
+  /** Increases with every rebuild and every request that cancels one. */
+  #rebuildToken = 0;
+
+  /** Events since the last frame, from the engine shown. Bounded by one tick's work. */
   #pending: EngineEvent[] = [];
-  readonly #history: RingBuffer<EngineEvent>;
 
   readonly #subscribers = new Map<number, FrameListener>();
   #nextToken = 1;
@@ -90,9 +143,16 @@ export class SimHost implements SimApi {
   constructor(options: SimHostOptions) {
     this.#now = options.now;
     this.#scheduleTick = options.scheduleTick;
+    this.#scheduleSlice =
+      options.scheduleSlice ??
+      ((run) => {
+        options.scheduleTick(run);
+      });
     this.#frameIntervalMs = options.frameIntervalMs ?? FRAME_INTERVAL_MS;
     this.#maxTickDeltaMs = options.maxTickDeltaMs ?? MAX_TICK_DELTA_MS;
-    this.#history = new RingBuffer(options.historySize ?? EVENT_HISTORY_SIZE);
+    this.#historySize = options.historySize ?? EVENT_HISTORY_SIZE;
+    this.#sliceMs = options.rebuildSliceMs ?? REBUILD_SLICE_MS;
+    this.#history = new RingBuffer(this.#historySize);
   }
 
   init(options: InitOptions): HostResult {
@@ -100,12 +160,7 @@ export class SimHost implements SimApi {
     const initial = structuredClone(options);
     let engine: Engine;
     try {
-      engine = createEngine({
-        seed: initial.seed,
-        topology: initial.topology,
-        snapshotRecordsPerPartition: SNAPSHOT_RECORDS_PER_PARTITION,
-        ...(initial.networkDelayMs === undefined ? {} : { networkDelayMs: initial.networkDelayMs }),
-      });
+      engine = createEngine(engineOptions(initial));
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }
@@ -117,18 +172,14 @@ export class SimHost implements SimApi {
   reset(): void {
     const initial = this.#initial;
     if (initial === null) throw new Error('SimHost: call init() first');
-    this.#install(
-      createEngine({
-        seed: initial.seed,
-        topology: initial.topology,
-        snapshotRecordsPerPartition: SNAPSHOT_RECORDS_PER_PARTITION,
-        ...(initial.networkDelayMs === undefined ? {} : { networkDelayMs: initial.networkDelayMs }),
-      }),
-    );
+    this.#install(createEngine(engineOptions(initial)));
   }
 
   dispatch(command: Command): DispatchResult {
-    const result = this.#requireEngine().dispatch(command);
+    const engine = this.#requireEngine();
+    if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    if (this.#view !== null) return { ok: false, reason: PAST_DISPATCH_REASON };
+    const result = engine.dispatch(command);
     // While playing, the next run-loop frame carries the change. While paused there is no next
     // frame, so send one now: the user must see the topology change.
     if (result.ok && !this.#playing) this.#flush(false);
@@ -137,7 +188,7 @@ export class SimHost implements SimApi {
 
   play(): void {
     this.#requireEngine();
-    if (this.#playing) return;
+    if (this.#playing || this.#rebuild !== null) return;
     this.#playing = true;
     this.#lastWall = this.#now();
     this.#flush(true);
@@ -152,20 +203,42 @@ export class SimHost implements SimApi {
   }
 
   step(): StepResult {
-    const engine = this.#requireEngine();
+    const live = this.#requireEngine();
+    if (this.#rebuild !== null) return { stepped: false, t: this.#shownTime() };
     this.#stop();
-    const stepped = engine.step();
+    const view = this.#view;
+    if (view === null) {
+      const stepped = live.step();
+      this.#flush(true);
+      return { stepped, t: live.now() };
+    }
+    if (!this.#atLiveEnd(view)) view.replay.step();
+    if (this.#atLiveEnd(view)) {
+      this.#enterLive('live');
+      return { stepped: true, t: live.now() };
+    }
     this.#flush(true);
-    return { stepped, t: engine.now() };
+    return { stepped: true, t: view.replay.engine.now() };
   }
 
   stepBy(ms: number): HostResult {
-    const engine = this.#requireEngine();
+    const live = this.#requireEngine();
     if (!Number.isInteger(ms) || ms < 1) {
       return { ok: false, reason: `stepBy needs a whole number of ms ≥ 1, got ${String(ms)}` };
     }
+    if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
     this.#stop();
-    engine.runUntil(engine.now() + ms);
+    const view = this.#view;
+    if (view === null) {
+      live.runUntil(live.now() + ms);
+    } else {
+      const target = view.replay.engine.now() + ms;
+      if (target >= live.now()) {
+        this.#enterLive('live');
+        return { ok: true };
+      }
+      view.replay.runUntil(target);
+    }
     this.#flush(true);
     return { ok: true };
   }
@@ -187,13 +260,12 @@ export class SimHost implements SimApi {
 
   subscribe(onFrame: FrameListener): number {
     const token = this.#nextToken++;
-    const engine = this.#engine;
-    if (engine !== null) {
+    if (this.#engine !== null) {
       // Deliver what is pending to the existing subscribers first, so the new one's history
       // holds only delivered events and the next frame repeats none of them.
       this.#flush(false);
-      this.#lastSent ??= engine.getSnapshot();
-      onFrame(this.#fullFrame(this.#lastSent, this.#history.toArray()));
+      this.#lastSent ??= this.#shown().getSnapshot();
+      onFrame(this.#fullFrame('subscribe', this.#lastSent, this.#shownHistory().toArray()));
     }
     this.#subscribers.set(token, onFrame);
     return token;
@@ -209,7 +281,10 @@ export class SimHost implements SimApi {
       initialised: this.#engine !== null,
       playing: this.#playing,
       speed: this.#speed,
-      t: this.#engine?.now() ?? 0,
+      t: this.#engine === null ? 0 : this.#shownTime(),
+      mode: this.#view === null ? 'live' : 'past',
+      liveT: this.#engine?.now() ?? 0,
+      rebuilding: this.#rebuild !== null,
     };
   }
 
@@ -218,17 +293,18 @@ export class SimHost implements SimApi {
   }
 
   /**
-   * Replays the command log on a fresh engine to the same number of processed tasks and hashes
-   * every event. Costs a full re-run, but only when called: hashing live would add ~60% to the
-   * engine's CPU time at high rates (M2-decisions T4). The replay runs the same bundled engine,
-   * which is what the browser-vs-Node determinism test (T12) needs.
+   * Replays the live command log on a fresh engine to the same number of processed tasks and
+   * hashes every event. Costs a full re-run, but only when called: hashing live would add ~60% to
+   * the engine's CPU time at high rates (M2-decisions T4). The replay runs the same bundled
+   * engine, which is what the browser-vs-Node determinism test (T12) needs. After a branch the
+   * live log is the branch's log, so this is the branch's hash.
    */
   eventLogHash(): string {
     const engine = this.#requireEngine();
     const initial = this.#initial;
     if (initial === null) throw new Error('SimHost: call init() first');
     const hasher = createEventHasher();
-    const replay = replayCommandLog(initial, engine.commandLog, (event) => {
+    const replay = replayCommandLog(engineOptions(initial), engine.commandLog, (event) => {
       hasher.add(event);
     });
     // Count tasks, not time: after step() some tasks due at the current instant may still wait.
@@ -239,7 +315,114 @@ export class SimHost implements SimApi {
   }
 
   eventHistory(): readonly EngineEvent[] {
-    return this.#history.toArray();
+    return this.#shownHistory().toArray();
+  }
+
+  async rewindTo(target: RewindTarget): Promise<HostResult> {
+    const live = this.#requireEngine();
+    const initial = this.#initial;
+    if (initial === null) throw new Error('SimHost: call init() first');
+    const log = live.commandLog;
+    if ('t' in target) {
+      if (!Number.isInteger(target.t) || target.t < 0) {
+        return {
+          ok: false,
+          reason: `rewindTo needs a whole sim time ≥ 0, got ${String(target.t)}`,
+        };
+      }
+      if (target.t >= live.now()) {
+        this.backToLive();
+        return { ok: true };
+      }
+    } else if (
+      !Number.isInteger(target.beforeCommand) ||
+      target.beforeCommand < 0 ||
+      target.beforeCommand >= log.length
+    ) {
+      return {
+        ok: false,
+        reason: `rewindTo: no logged command ${String(target.beforeCommand)} (the log has ${String(log.length)})`,
+      };
+    }
+
+    this.#stop();
+    // Deliver the live run's last events before the frames switch to the past.
+    if (this.#view === null && this.#rebuild === null) this.#flush(false);
+    const token = ++this.#rebuildToken;
+    const rebuild: Rebuild = { token, progress: 0 };
+    this.#rebuild = rebuild;
+
+    // Going forward in the past reuses the view engine; going back builds a new one.
+    const current = this.#view;
+    const view = current !== null && canReach(current, target) ? current : this.#newView(initial);
+    const goal = 't' in target ? target.t : (view.log[target.beforeCommand]?.t ?? 0);
+    // Time-based part: every chunk is a runUntil. Before a command, stop 1 ms short of its time
+    // (commands before it at that time are applied by runToCommand below).
+    const chunkGoal = 't' in target ? goal : Math.max(goal - 1, 0);
+    let chunk = FIRST_CHUNK_SIM_MS;
+    let sliceStart = this.#now();
+    for (;;) {
+      const engine = view.replay.engine;
+      if (engine.now() >= chunkGoal) break;
+      const to = Math.min(chunkGoal, engine.now() + chunk);
+      const started = this.#now();
+      view.replay.runUntil(to);
+      const took = this.#now() - started;
+      // Keep each chunk to about a fifth of a slice, so a slice rarely overshoots.
+      if (took < this.#sliceMs / 10) chunk *= 2;
+      else if (took > this.#sliceMs / 4) chunk = Math.max(1, Math.floor(chunk / 2));
+      if (this.#now() - sliceStart >= this.#sliceMs) {
+        rebuild.progress = goal === 0 ? 1 : Math.min(1, engine.now() / goal);
+        this.#sendProgress();
+        await new Promise<void>((resolve) => {
+          this.#scheduleSlice(resolve);
+        });
+        if (this.#rebuildToken !== token) {
+          if (current !== view) view.unlisten();
+          return { ok: false, reason: CANCELLED_REASON };
+        }
+        sliceStart = this.#now();
+      }
+    }
+    if ('t' in target) view.replay.runUntil(target.t);
+    else view.replay.runToCommand(target.beforeCommand);
+
+    this.#rebuild = null;
+    if (current !== null && current !== view) current.unlisten();
+    this.#view = view;
+    this.#carry = 0;
+    this.#pending = [];
+    this.#sendFull('past');
+    return { ok: true };
+  }
+
+  backToLive(): void {
+    this.#requireEngine();
+    const wasRebuilding = this.#rebuild !== null;
+    this.#cancelRebuild();
+    if (this.#view === null && !wasRebuilding) return;
+    this.#stop();
+    this.#enterLive('live');
+  }
+
+  continueFromHere(): HostResult {
+    this.#requireEngine();
+    if (this.#rebuild !== null) return { ok: false, reason: REBUILDING_REASON };
+    const view = this.#view;
+    if (view === null) return { ok: false, reason: 'Not viewing the past.' };
+    this.#stop();
+    // The view engine becomes the live run. Its command log holds only the commands applied so
+    // far, so it is already the branch's log; the recorded run after this moment is dropped.
+    view.unlisten();
+    this.#unlisten?.();
+    this.#view = null;
+    this.#engine = view.replay.engine;
+    this.#history = view.history;
+    this.#listenLive(view.replay.engine);
+    this.#carry = 0;
+    this.#pending = [];
+    this.#sendFull('branch');
+    return { ok: true };
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -249,29 +432,88 @@ export class SimHost implements SimApi {
     return this.#engine;
   }
 
-  /** Swaps in a fresh engine, paused, with empty logs, and sends every subscriber a full frame. */
-  #install(engine: Engine): void {
-    this.#stop();
-    this.#carry = 0;
-    this.#unlisten?.();
-    this.#engine = engine;
-    this.#pending = [];
-    this.#history.clear();
+  /** The engine whose state is shown: the view engine in the past, else the live one. */
+  #shown(): Engine {
+    return this.#view?.replay.engine ?? this.#requireEngine();
+  }
+
+  #shownHistory(): RingBuffer<EngineEvent> {
+    return this.#view?.history ?? this.#history;
+  }
+
+  /** Sim time of what subscribers see (a rebuild may have moved the view engine on already). */
+  #shownTime(): number {
+    if (this.#rebuild !== null && this.#lastSent !== null) return this.#lastSent.t;
+    return this.#shown().now();
+  }
+
+  /** True when the view has caught up with the live run: same tasks, every command applied. */
+  #atLiveEnd(view: View): boolean {
+    return (
+      view.replay.done &&
+      view.replay.engine.stepsProcessed() >= this.#requireEngine().stepsProcessed()
+    );
+  }
+
+  #listenLive(engine: Engine): void {
     this.#unlisten = engine.on((event) => {
       this.#pending.push(event);
       this.#history.push(event);
     });
+  }
+
+  /** A fresh replay of the live run, not yet run. Its events reach frames only once shown. */
+  #newView(initial: InitOptions): View {
+    const log = [...this.#requireEngine().commandLog];
+    const replay = createReplay(engineOptions(initial), log);
+    const history = new RingBuffer<EngineEvent>(this.#historySize);
+    const unlisten = replay.engine.on((event) => {
+      history.push(event);
+      if (this.#view?.replay === replay && this.#rebuild === null) this.#pending.push(event);
+    });
+    return { replay, history, log, unlisten };
+  }
+
+  #cancelRebuild(): void {
+    this.#rebuildToken++;
+    this.#rebuild = null;
+  }
+
+  /** Drops the past (if any) and shows the live run, paused, with a full frame. */
+  #enterLive(reason: FullFrameReason): void {
+    this.#playing = false;
+    this.#cancelTick?.();
+    this.#cancelTick = null;
+    this.#view?.unlisten();
+    this.#view = null;
+    this.#carry = 0;
+    this.#pending = [];
+    this.#sendFull(reason);
+  }
+
+  /** Swaps in a fresh engine, paused, with empty logs, and sends every subscriber a full frame. */
+  #install(engine: Engine): void {
+    this.#cancelRebuild();
+    this.#stop();
+    this.#view?.unlisten();
+    this.#view = null;
+    this.#carry = 0;
+    this.#unlisten?.();
+    this.#engine = engine;
+    this.#pending = [];
+    this.#history = new RingBuffer(this.#historySize);
+    this.#listenLive(engine);
     this.#lastSent = null;
     if (this.#subscribers.size === 0) return;
     const snapshot = engine.getSnapshot();
     this.#lastSent = snapshot;
-    this.#send(this.#fullFrame(snapshot, []));
+    this.#send(this.#fullFrame('init', snapshot, []));
   }
 
   readonly #tick = (): void => {
     this.#cancelTick = null;
     if (!this.#playing) return;
-    this.#advance();
+    if (!this.#advance()) return; // reached the live end while watching the past
     if (this.#now() - this.#lastFrameWall >= this.#frameIntervalMs) this.#flush(false);
     this.#scheduleNext();
   };
@@ -280,16 +522,31 @@ export class SimHost implements SimApi {
     this.#cancelTick ??= this.#scheduleTick(this.#tick);
   }
 
-  /** Runs the engine for the wall time since the last advance × speed. */
-  #advance(): void {
-    const engine = this.#requireEngine();
+  /**
+   * Runs the shown engine for the wall time since the last advance × speed. In the past, reaching
+   * the live end returns to live, paused (Q1); then it returns false.
+   */
+  #advance(): boolean {
+    const live = this.#requireEngine();
     const wall = this.#now();
     const delta = Math.min(Math.max(wall - this.#lastWall, 0), this.#maxTickDeltaMs);
     this.#lastWall = wall;
     const simMs = delta * this.#speed + this.#carry;
     const whole = Math.floor(simMs);
     this.#carry = simMs - whole;
-    if (whole > 0) engine.runUntil(engine.now() + whole);
+    if (whole <= 0) return true;
+    const view = this.#view;
+    if (view === null) {
+      live.runUntil(live.now() + whole);
+      return true;
+    }
+    const target = view.replay.engine.now() + whole;
+    if (target >= live.now()) {
+      this.#enterLive('live');
+      return false;
+    }
+    view.replay.runUntil(target);
+    return true;
   }
 
   /** Stops the run loop (after running the time up to now). No frame. */
@@ -305,34 +562,59 @@ export class SimHost implements SimApi {
    * (play state or speed changed, or the user stepped and expects an answer).
    */
   #flush(force: boolean): void {
-    const engine = this.#requireEngine();
     if (this.#subscribers.size === 0) {
       this.#pending = [];
       return;
     }
     const prev = this.#lastSent;
     if (prev === null) throw new Error('SimHost: subscribers without a base snapshot');
-    const snapshot = engine.getSnapshot();
+    const snapshot = this.#shown().getSnapshot();
     const diff = diffSnapshot(prev, snapshot);
     if (!force && this.#pending.length === 0 && isEmptyDiff(diff)) return;
-    const frame: DiffFrame = { kind: 'diff', ...this.#frameBase(), diff };
+    const frame: DiffFrame = { kind: 'diff', ...this.#frameBase(snapshot.t), diff };
     this.#lastSent = isEmptyDiff(diff) ? prev : snapshot;
     this.#send(frame);
   }
 
-  #fullFrame(snapshot: EngineSnapshot, history: readonly EngineEvent[]): FullFrame {
-    return { kind: 'full', ...this.#frameBase(), snapshot, history };
+  /** A diff frame that changes nothing but reports rebuild progress. */
+  #sendProgress(): void {
+    const prev = this.#lastSent;
+    if (this.#subscribers.size === 0 || prev === null) return;
+    this.#send({ kind: 'diff', ...this.#frameBase(prev.t), diff: {} });
+  }
+
+  /** A full frame of what is shown now, with its history. */
+  #sendFull(reason: FullFrameReason): void {
+    if (this.#subscribers.size === 0) {
+      this.#lastSent = null;
+      return;
+    }
+    const snapshot = this.#shown().getSnapshot();
+    this.#lastSent = snapshot;
+    this.#send(this.#fullFrame(reason, snapshot, this.#shownHistory().toArray()));
+  }
+
+  #fullFrame(
+    reason: FullFrameReason,
+    snapshot: EngineSnapshot,
+    history: readonly EngineEvent[],
+  ): FullFrame {
+    return { kind: 'full', reason, ...this.#frameBase(snapshot.t), snapshot, history };
   }
 
   /** Common frame fields; takes the pending events, so each one is sent exactly once. */
-  #frameBase(): Omit<DiffFrame, 'kind' | 'diff'> {
+  #frameBase(t: number): Omit<DiffFrame, 'kind' | 'diff'> {
     const events = this.#pending;
     this.#pending = [];
+    const rebuild = this.#rebuild;
     return {
       frame: ++this.#frame,
-      t: this.#engine?.now() ?? 0,
+      t,
       playing: this.#playing,
       speed: this.#speed,
+      mode: this.#view === null ? 'live' : 'past',
+      liveT: this.#engine?.now() ?? 0,
+      rebuild: rebuild === null ? null : { progress: rebuild.progress },
       events,
     };
   }
@@ -341,4 +623,27 @@ export class SimHost implements SimApi {
     this.#lastFrameWall = this.#now();
     for (const listener of this.#subscribers.values()) listener(frame);
   }
+}
+
+/** Engine options for the host's runs (live, view and hash replays alike). */
+function engineOptions(initial: InitOptions): EngineOptions {
+  return {
+    seed: initial.seed,
+    topology: initial.topology,
+    snapshotRecordsPerPartition: SNAPSHOT_RECORDS_PER_PARTITION,
+    ...(initial.networkDelayMs === undefined ? {} : { networkDelayMs: initial.networkDelayMs }),
+  };
+}
+
+/** Whether `view` can move forward to `target` without a rebuild from the start. */
+function canReach(view: View, target: RewindTarget): boolean {
+  const { replay } = view;
+  if ('t' in target) return replay.engine.now() <= target.t;
+  const entry = view.log[target.beforeCommand];
+  return (
+    entry !== undefined &&
+    replay.nextCommand <= target.beforeCommand &&
+    replay.engine.stepsProcessed() <= entry.afterStep &&
+    replay.engine.now() <= entry.t
+  );
 }
