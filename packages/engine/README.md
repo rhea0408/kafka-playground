@@ -34,16 +34,17 @@ engine.dispatch({ type: 'KillConsumer', id: 'c1' }); // commands change state
 const snapshot = engine.getSnapshot(); // plain JSON for the UI
 ```
 
-| API                                                                               | What it does                                                                                         |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `createEngine({ seed, topology, networkDelayMs?, snapshotRecordsPerPartition? })` | Builds an engine; the topology is validated with `@kp/schema`                                        |
-| `dispatch(command)`                                                               | Validates and applies a command at the current sim time; returns `{ ok }` or `{ ok: false, reason }` |
-| `step()` / `runUntil(t)`                                                          | Runs the next scheduled task / every task up to and including `t`                                    |
-| `on(listener)`                                                                    | Subscribes to the event stream; returns an unsubscribe function                                      |
-| `getSnapshot()`                                                                   | Plain, JSON-serialisable copy of the state (offsets, records, lag, …); never changes afterwards      |
-| `diffSnapshot(prev, next)` / `applyDiff(prev, diff)` / `isEmptyDiff(diff)`        | Compact, structured-clone-friendly diff between two snapshots (for worker → UI frames)               |
-| `commandLog`                                                                      | Every accepted command as `{ t, afterStep, command }`                                                |
-| `replayCommandLog(options, log)`                                                  | Rebuilds the exact same run on a fresh engine                                                        |
+| API                                                                               | What it does                                                                                                                           |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `createEngine({ seed, topology, networkDelayMs?, snapshotRecordsPerPartition? })` | Builds an engine; the topology is validated with `@kp/schema`                                                                          |
+| `dispatch(command)`                                                               | Validates and applies a command at the current sim time; returns `{ ok }` or `{ ok: false, reason }`                                   |
+| `step()` / `runUntil(t)`                                                          | Runs the next scheduled task / every task up to and including `t`                                                                      |
+| `on(listener)`                                                                    | Subscribes to the event stream; returns an unsubscribe function                                                                        |
+| `getSnapshot()`                                                                   | Plain, JSON-serialisable copy of the state (offsets, records, lag, …); never changes afterwards                                        |
+| `diffSnapshot(prev, next)` / `applyDiff(prev, diff)` / `isEmptyDiff(diff)`        | Compact, structured-clone-friendly diff between two snapshots (for worker → UI frames)                                                 |
+| `commandLog`                                                                      | Every accepted command as `{ t, afterStep, command }`                                                                                  |
+| `replayCommandLog(options, log)`                                                  | Rebuilds the exact same run on a fresh engine                                                                                          |
+| `createReplay(options, log)`                                                      | A replay that stops anywhere: `runUntil(t)`, `step()`, `runToCommand(i)` (just before command i); rewind and branching (M4b, ADR 0007) |
 
 Commands: `AddComponent`, `RemoveComponent`, `Connect`, `Disconnect`, `UpdateConfig`,
 `ProduceManual`, `KillConsumer` (crash), `StopConsumer` (graceful close), `RestartConsumer`;
@@ -133,7 +134,7 @@ src/
 ├─ events/        Event union (index.ts) and one-line formatting (format.ts)
 ├─ snapshot/      getSnapshot() builder (consumer lag) and diff.ts (diffSnapshot / applyDiff)
 ├─ testing/       fast-check generators and scenario runner (tests only)
-└─ engine.ts      createEngine / replayCommandLog: wires the above together
+└─ engine.ts      createEngine / createReplay / replayCommandLog: wires the above together
 scripts/demo.ts   headless demo (Node runs the TypeScript directly)
 scripts/snapshot-diff.perf.test.ts   snapshot + diff benchmark (1,000 partitions, < one 33 ms frame)
 scripts/cluster.perf.test.ts         3-broker RF 3 cluster throughput benchmark (M4)
