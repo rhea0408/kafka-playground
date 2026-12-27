@@ -5,7 +5,7 @@
 
 import type { Assignor, TopologyInput } from '@kp/schema';
 import { describe, expect, it } from 'vitest';
-import { createEngine, type Engine } from '../engine.ts';
+import { createEngine, createEngineInternal, type Engine } from '../engine.ts';
 import type { EngineEvent } from '../events/index.ts';
 
 type ConsumerExtra = Readonly<Record<string, unknown>> & {
@@ -368,6 +368,44 @@ describe('subscriptions and metadata', () => {
     expect(ofType(events, 'RebalanceStarted').at(-1)).toMatchObject({ reason: 'metadata-change' });
     const owners = [...ownership(events).values()].flatMap((s) => [...s]).sort();
     expect(owners).toEqual([0, 1, 2, 3]);
+  });
+
+  it('a member assigned a partition its metadata lacks requests a refresh (AbstractFetch#maybeNodeForPosition)', () => {
+    // c1 refreshes every 5 s and leads; c2 keeps the 300 s default and has cached 3 partitions
+    // (as if it had led an earlier generation; the nightly liveness counterexample of 2026-12-26
+    // got there through poll timeouts). After the leader's refresh, range gives c2 partitions 2
+    // and 3. Kafka has no leader for partition 3's position, so the fetch path requests a
+    // metadata update: c2 learns the count at its next poll(), not 300 s later, so it can't lead
+    // a rebalance on the old count.
+    const topology = group(2);
+    const consumers = topology.consumers ?? [];
+    const { engine, context } = createEngineInternal({
+      seed: 1,
+      topology: {
+        ...topology,
+        consumers: consumers.map((c) => (c.id === 'c1' ? { ...c, metadataMaxAgeMs: 5000 } : c)),
+      },
+    });
+    const events = record(engine);
+    engine.runUntil(8000);
+    const c2 = context.state.consumers.get('c2');
+    c2?.metadata.partitionCounts.set('orders', 3);
+    engine.dispatch({ type: 'UpdateConfig', id: 'orders', patch: { partitions: 4 } });
+    engine.runUntil(20_000);
+    const last = ofType(events, 'RebalanceCompleted').at(-1);
+    expect(last?.leader?.startsWith('c1-')).toBe(true);
+    expect(ofType(events, 'RebalanceStarted').at(-1)).toMatchObject({ reason: 'metadata-change' });
+    expect([...(ownership(events).get('c2') ?? [])].sort()).toEqual([2, 3]);
+    expect(c2?.metadata.partitionCounts.get('orders')).toBe(4);
+    expect(c2?.metadata.refreshedAt).toBeGreaterThan(8000);
+  });
+
+  it('a member whose metadata knows its partitions requests no refresh', () => {
+    const { engine, context } = createEngineInternal({ seed: 1, topology: group(2) });
+    engine.runUntil(20_000);
+    const c2 = context.state.consumers.get('c2');
+    expect(c2?.metadata.updateRequested).toBe(false);
+    expect(c2?.metadata.refreshedAt).toBe(0);
   });
 
   it('disconnecting the topic from a member makes it leave the group', () => {
